@@ -1454,7 +1454,7 @@ export default function DesignView(props: {
           <div className="@container/caixa" onDragOver={(e) => { if ([...e.dataTransfer.items].some((i) => i.kind === "file")) e.preventDefault(); }}
                onDrop={(e) => { if (soltarArquivos(e.dataTransfer.files)) e.preventDefault(); }}
                onPaste={(e) => { if (soltarArquivos([...e.clipboardData.files])) e.preventDefault(); }}>
-          {rodando && <TodosBar tasks={tarefas} live />}
+          {rodando && <TodosBar tasks={tarefas} />}
           <CaixaPrompt>
             {(!!refs.length || !!anexando) && (
               <div className="mb-1.5 flex flex-wrap gap-1.5">

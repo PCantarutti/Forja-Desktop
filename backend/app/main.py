@@ -3312,12 +3312,15 @@ def _legivel(caminho: Path, dados: bytes | None) -> tuple[str | None, bool]:
 
 
 @app.get("/api/conversations/{conv_id}/changes")
-def conversation_changes(conv_id: int):
-    """Arquivos que o agente alterou nesta conversa (write_file/edit_file), com diff do antes → agora."""
+def conversation_changes(conv_id: int, turn_id: int | None = None):
+    """Arquivos que o agente alterou nesta conversa (write_file/edit_file), com diff do antes → agora.
+    Com `turn_id`, só os do turno que começou nessa mensagem (o resumo do fim do turno, como no Claude)."""
     from .tools import _diff
     with db.session() as s:
-        rows = list(s.scalars(select(db.Checkpoint).where(db.Checkpoint.conversation_id == conv_id)
-                              .order_by(db.Checkpoint.id)))
+        q = select(db.Checkpoint).where(db.Checkpoint.conversation_id == conv_id)
+        if turn_id is not None:
+            q = q.where(db.Checkpoint.turn_id == turn_id)
+        rows = list(s.scalars(q.order_by(db.Checkpoint.id)))
     first: dict[str, db.Checkpoint] = {}
     for cp in rows:
         first.setdefault(cp.path, cp)  # o checkpoint mais antigo é o estado original
@@ -3337,10 +3340,14 @@ def conversation_changes(conv_id: int):
         status = ("created" if not existia else "deleted" if not existe
                   else "unchanged" if (not binario and before == after) else "modified")
         d = "" if binario or status == "unchanged" else _diff(before or "", after or "", Path(label).name)
-        body_lines = [l for l in d.splitlines() if not l.startswith(("+++", "---"))]
+        # Contagem por um diff linha a linha à parte: no do texto, arquivo sem \n no fim colava "-um" e "+um!"
+        # numa linha só, e o resumo do turno mostrava +0 −1 para uma linha trocada.
+        import difflib
+        linhas = [] if not d else list(difflib.unified_diff((before or "").splitlines(), (after or "").splitlines(),
+                                                             lineterm="", n=0))[2:]
         files.append({"path": label, "status": status, "diff": d[:100_000], "binary": binario,
-                      "additions": sum(1 for l in body_lines if l.startswith("+")),
-                      "deletions": sum(1 for l in body_lines if l.startswith("-"))})
+                      "additions": sum(1 for l in linhas if l.startswith("+")),
+                      "deletions": sum(1 for l in linhas if l.startswith("-"))})
     return {"files": files}
 
 

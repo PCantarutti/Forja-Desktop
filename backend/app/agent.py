@@ -743,8 +743,11 @@ def prompt_base(via: str, caps: set[str] | None = None, exclude: set[str] | None
     if "remember" in names:
         rules.append(REGRA_MEMORIA)
     if "update_tasks" in names:
-        rules.append("- Trabalho com 3 ou mais passos: crie a lista com update_tasks no início e atualize a cada "
-                     "passo (doing ao começar, done ao terminar). O usuário acompanha essa lista.")
+        # "A cada pedido": sem isto o modelo criava a lista no 1º pedido e nos seguintes não fazia outra, e o usuário
+        # ficava olhando a lista velha (2026-12-06). A interface mostra só a lista do pedido atual.
+        rules.append("- Trabalho com 3 ou mais passos: a CADA pedido novo do usuário, crie uma lista nova com "
+                     "update_tasks no início (ela substitui a do pedido anterior; não continue a lista velha) e "
+                     "atualize a cada passo (doing ao começar, done ao terminar). O usuário acompanha essa lista.")
     if "lsp" in names:
         rules.append("- lsp dá navegação precisa (definição, referências, hover). Use quando o texto for ambíguo ou "
                      "antes de renomear/mudar assinatura, para achar TODAS as referências; no resto, grep e read_file.")

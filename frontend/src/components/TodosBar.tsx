@@ -1,45 +1,49 @@
-import { useState } from "react";
 import type { Task } from "../types";
-import { ChevronDown, Clipboard } from "./icons";
 
 /**
- * Lista de tarefas do agente logo acima do campo de mensagem, recolhível (como a "To-dos" do DeepSeek
- * Harness): fechada, é uma linha com a contagem por estado; aberta, a lista inteira com rolagem.
+ * Lista de tarefas do turno, dentro do chat logo abaixo da última resposta (como a do Claude Desktop):
+ * um cartão com um item por linha e o estado no ícone. Cada pedido tem a sua lista; a de um pedido
+ * anterior só aparece, com o rótulo dela, enquanto o pedido novo ainda não criou a própria.
  */
-export default function TodosBar({ tasks, live }: { tasks: Task[]; live?: boolean }) {
-  const [aberta, setAberta] = useState(false);
+export default function TodosBar({ tasks, antiga }: { tasks: Task[]; antiga?: boolean }) {
   if (!tasks.length) return null;
-  const n = (s: Task["status"]) => tasks.filter((t) => t.status === s).length;
-  const resumo = [
-    `${n("done")} concluída${n("done") === 1 ? "" : "s"}`,
-    n("doing") ? `${n("doing")} em andamento` : "",
-    n("pending") ? `${n("pending")} pendente${n("pending") === 1 ? "" : "s"}` : "",
-  ].filter(Boolean).join(" · ");
   return (
-    <div className="mb-2 rounded-xl border border-line bg-bg text-[13px]">
-      <button onClick={() => setAberta((v) => !v)} aria-expanded={aberta}
-        className="flex w-full items-center gap-2 px-3 py-[7px] text-left">
-        <Clipboard className="size-3.5 shrink-0 text-muted" />
-        <span className="font-medium text-fg">Tarefas</span>
-        <span className="truncate text-muted">{resumo}</span>
-        <span className="h-[3px] w-16 shrink-0 rounded-full bg-line">
-          <span className="block h-full rounded-full bg-accent" style={{ width: `${(n("done") / tasks.length) * 100}%` }} />
-        </span>
-        {live && n("doing") > 0 && <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-sky-400" />}
-        <ChevronDown className={`ml-auto size-4 shrink-0 text-faint transition-transform ${aberta ? "rotate-180" : ""}`} />
-      </button>
-      {aberta && (
-        <ul className="max-h-48 space-y-1 overflow-y-auto border-t border-line px-3 py-2">
-          {tasks.map((t, i) => (
-            <li key={i} className="flex items-center gap-2">
-              <span className={`size-1.5 shrink-0 rounded-full ${
-                t.status === "done" ? "bg-emerald-400" : t.status === "doing" ? "animate-pulse bg-sky-400" : "bg-faint/60"
-              }`} />
-              <span className={t.status === "done" ? "text-muted" : t.status === "doing" ? "text-fg" : "text-muted"}>{t.text}</span>
-            </li>
-          ))}
-        </ul>
-      )}
+    <div className={`my-4 rounded-xl border border-line px-4 py-3 ${antiga ? "opacity-70" : ""}`}>
+      {antiga && <div className="mb-2 text-xs text-muted">Plano de antes da sua última mensagem</div>}
+      <ul className="space-y-2">
+        {tasks.map((t, i) => (
+          <li key={i} className="flex items-start gap-2.5 text-[14px] leading-snug">
+            <Icone status={t.status} />
+            <span className={t.status === "doing" ? "text-fg" : t.status === "done" ? "text-muted line-through decoration-muted/40" : "text-muted"}>
+              {t.text}
+            </span>
+          </li>
+        ))}
+      </ul>
     </div>
+  );
+}
+
+function Icone({ status }: { status: Task["status"] }) {
+  const base = "mt-[2px] size-4 shrink-0";
+  if (status === "done")
+    return (
+      <svg viewBox="0 0 16 16" className={`${base} text-emerald-400`} aria-label="concluída">
+        <circle cx="8" cy="8" r="7" fill="currentColor" opacity=".18" />
+        <circle cx="8" cy="8" r="7" fill="none" stroke="currentColor" strokeWidth="1.3" />
+        <path d="M5 8.2l2 2 4-4.4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    );
+  if (status === "doing")
+    return (
+      <svg viewBox="0 0 16 16" className={`${base} text-fg`} aria-label="em andamento">
+        <circle cx="8" cy="8" r="7" fill="none" stroke="currentColor" strokeWidth="1.3" />
+        {[5, 8, 11].map((x) => <circle key={x} cx={x} cy="8" r="1" fill="currentColor" />)}
+      </svg>
+    );
+  return (
+    <svg viewBox="0 0 16 16" className={`${base} text-faint`} aria-label="pendente">
+      <circle cx="8" cy="8" r="7" fill="none" stroke="currentColor" strokeWidth="1.3" strokeDasharray="2.2 2.2" />
+    </svg>
   );
 }

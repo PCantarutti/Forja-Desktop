@@ -30,6 +30,7 @@ import ContextRing from "./components/ContextRing";
 import GoalStrip from "./components/GoalStrip";
 import Trajetoria from "./components/Trajetoria";
 import TodosBar from "./components/TodosBar";
+import ResumoDoTurno from "./components/ResumoDoTurno";
 import Confirma from "./components/Confirma";
 import { Modal } from "./components/Modal";
 import ModeloCarregado from "./components/ModeloCarregado";
@@ -1448,11 +1449,17 @@ export default function App() {
   }
   const vista: "chat" | "trajetoria" = trajetoriaEm === paginaAtual ? "trajetoria" : "chat";
   const setVista = (v: "chat" | "trajetoria") => setTrajetoriaEm(v === "trajetoria" ? paginaAtual : null);
-  // Tarefas da barra acima do campo: a do turno em andamento, ou a última que a conversa registrou.
-  const tarefasAtuais = useMemo<Task[]>(() => {
-    if (running && liveTasks) return liveTasks;
-    const ultima = [...messages].reverse().find((m) => m.role === "event" && m.meta?.kind === "tasks");
-    return (ultima?.meta?.tasks as Task[] | undefined) ?? [];
+  // Lista de tarefas do chat (como no Claude Desktop): a do pedido atual. A de um pedido anterior só aparece,
+  // marcada como antiga, enquanto o pedido novo está rodando e ainda não criou a própria; antes ela ficava
+  // presa na tela para sempre, porque era sempre "a última que a conversa registrou".
+  const planoDoChat = useMemo<{ tasks: Task[]; antiga: boolean }>(() => {
+    if (running && liveTasks?.length) return { tasks: liveTasks, antiga: false };
+    const iUser = messages.map((m) => m.role).lastIndexOf("user");
+    let i = messages.length - 1;
+    while (i >= 0 && !(messages[i].role === "event" && messages[i].meta?.kind === "tasks")) i--;
+    const tasks = i >= 0 ? ((messages[i].meta?.tasks as Task[] | undefined) ?? []) : [];
+    if (i > iUser) return { tasks, antiga: false };
+    return { tasks: running ? tasks : [], antiga: true };
   }, [messages, running, liveTasks]);
 
   // Instâncias desta conversa (delegações) + processos vivos, para o indicador embaixo da resposta.
@@ -1873,6 +1880,7 @@ export default function App() {
                 )}
               </div>
             )}
+            {proprio && !so && <TodosBar tasks={planoDoChat.tasks} antiga={planoDoChat.antiga} />}
             {o.status && !o.draft && <div className="my-4 animate-pulse text-sm text-muted">{o.status}</div>}
             {o.stats && (
               <div className="my-3">
@@ -1885,6 +1893,11 @@ export default function App() {
                   onInstances={() => abrir("servers")}
                 />
               </div>
+            )}
+            {proprio && !so && !vivo && currentId !== null && lu >= 0 && checkpoints[String(msgs[lu].id)] && (
+              // Resumo do fim do turno (como no Claude): só os arquivos da última resposta; some com o prompt novo
+              <ResumoDoTurno convId={currentId} turnId={msgs[lu].id} refreshKey={changesKey}
+                             onDesfazer={() => void undoTurn(msgs[lu].id)} onVer={() => abrir("changes")} />
             )}
             {proprio && !so && queued.length > 0 && (
               // Como no Claude: a mensagem na fila fica no chat, sempre abaixo da última resposta, até entrar
@@ -2073,7 +2086,6 @@ export default function App() {
           </div>
         )}
         {section === "agent" && <GoalStrip convId={currentId} refreshKey={messages.length} />}
-        <TodosBar tasks={tarefasAtuais} live={running} />
         {(mentionHits.length > 0 || conversasCitaveis.length > 0) && (
           <div className="mb-2 max-h-56 overflow-y-auto rounded-xl border border-line bg-bg py-1 text-sm">
             {conversasCitaveis.map((c) => (

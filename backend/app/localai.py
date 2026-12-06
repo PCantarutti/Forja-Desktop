@@ -392,14 +392,15 @@ def params(path: str) -> dict:
 
 def save_params(path: str, patch: dict, preset: str | None = None) -> dict:
     d = defaults_for(path)
-    novo = {**overrides(path), **_clean_params(patch)}
+    antes = overrides(path)
+    novo = {**antes, **_clean_params(patch)}
     data = read_config()
     data["models"][str(path)] = {k: v for k, v in novo.items() if v != d[k]}  # padrão não vira override
     ativo = dict(data.get("preset_ativo") or {})
     if preset:
         ativo[str(path)] = preset
-    else:
-        ativo.pop(str(path), None)  # mexeu à mão: já não é o perfil
+    elif novo != antes:
+        ativo.pop(str(path), None)  # mexeu à mão: já não é o perfil (carregar sem mudar nada mantém o perfil)
     data["preset_ativo"] = ativo
     write_config(data)
     return {**d, **data["models"][str(path)]}

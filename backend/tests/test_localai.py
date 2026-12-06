@@ -1340,6 +1340,9 @@ def test_perfis_por_modelo(isolado, monkeypatch):
     assert localai.params(p)["ctx"] == 98304 and localai.params(p)["n_cpu_moe"] == 0  # o 9 antigo caiu
     assert localai.model_view(p)["presets"]["ativo"] == "98k"
 
+    localai.save_params(p, {})                 # carregar sem mudar nada (POST /load com params vazio)...
+    localai.save_params(p, {"ctx": 98304})     # ...ou com o mesmo valor do perfil: ele continua ativo
+    assert localai.presets(p)["ativo"] == "98k"
     localai.save_params(p, {"ctx": 8192})  # mexeu à mão: perfil deixa de estar ativo
     assert localai.presets(p)["ativo"] == ""
     assert localai.delete_preset(p, "98k")["lista"] == {}
