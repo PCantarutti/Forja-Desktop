@@ -18,8 +18,9 @@ export default function ResumoDoTurno(props: {
   const [arquivos, setArquivos] = useState<Arquivo[]>([]);
   useEffect(() => {
     let vivo = true;
-    api.get<{ files: Arquivo[] }>(`/conversations/${props.convId}/changes?turn_id=${props.turnId}`)
-      .then((r) => vivo && setArquivos(r.files.filter((f) => f.status !== "unchanged")))
+    api.get<{ files: Arquivo[]; turn_id?: number | null }>(`/conversations/${props.convId}/changes?turn_id=${props.turnId}`)
+      // backend antigo não recorta por turno (e não devolve turn_id): sem ele, nada de resumo errado
+      .then((r) => vivo && setArquivos(r.turn_id === props.turnId ? r.files.filter((f) => f.status !== "unchanged") : []))
       .catch(() => vivo && setArquivos([]));
     return () => { vivo = false; };
   }, [props.convId, props.turnId, props.refreshKey]);

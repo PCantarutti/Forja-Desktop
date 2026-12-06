@@ -3348,7 +3348,9 @@ def conversation_changes(conv_id: int, turn_id: int | None = None):
         files.append({"path": label, "status": status, "diff": d[:100_000], "binary": binario,
                       "additions": sum(1 for l in linhas if l.startswith("+")),
                       "deletions": sum(1 for l in linhas if l.startswith("-"))})
-    return {"files": files}
+    # turn_id de volta: a interface só confia no recorte por turno quando o backend o fez (o app instalado
+    # serve o dist do repo com o backend dele, que ignorava o parâmetro e devolvia a conversa inteira)
+    return {"files": files, "turn_id": turn_id}
 
 
 @app.get("/api/conversations/{conv_id}/skills")
