@@ -2371,14 +2371,22 @@ def files(repo: str, kind: str = "text") -> list[dict]:
     if r.status_code >= 400:
         raise ToolError(f"Hugging Face respondeu {r.status_code} para {repo}.")
     out = []
-    for f in r.json():
+    arquivos = r.json()
+    conjunto: dict[tuple, int] = {}  # o tamanho que aparece é o do download inteiro, todas as partes somadas
+    for f in arquivos:
+        m = SHARD.match(Path(f.get("path", "")).name)
+        if f.get("type") == "file" and m:
+            chave = (str(Path(f["path"]).parent), m.group("base"), m.group("total"))
+            conjunto[chave] = conjunto.get(chave, 0) + (f.get("size") or (f.get("lfs") or {}).get("size") or 0)
+    for f in arquivos:
         if f.get("type") != "file" or not f["path"].lower().endswith(exts):
             continue
         m = SHARD.match(Path(f["path"]).name)
         if m and m.group("idx") != "00001":
             continue  # shard do meio: baixar o primeiro já traz o conjunto inteiro
         quant = QUANT.search(Path(f["path"]).stem)
-        tamanho = f.get("size") or (f.get("lfs") or {}).get("size") or 0
+        tamanho = (conjunto[(str(Path(f["path"]).parent), m.group("base"), m.group("total"))] if m
+                   else f.get("size") or (f.get("lfs") or {}).get("size") or 0)
         # "lora" é a listagem dos aceleradores: o filtro de modelo de difusão jogaria justamente eles fora
         if kind in ("image", "video") and not _serve_para_sd(f["path"], tamanho):
             continue

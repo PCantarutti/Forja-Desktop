@@ -429,8 +429,11 @@ def test_progresso_do_sd_so_conta_a_amostragem():
 
 
 def test_files_do_hf_mostra_so_o_primeiro_shard(monkeypatch):
+    # tamanho = todas as partes (Qwen4: a 1ª tinha 23 GiB e o download inteiro, 33,7)
     arquivos = [{"type": "file", "path": "Q4/m-00001-of-00002.gguf", "size": 10},
-                {"type": "file", "path": "Q4/m-00002-of-00002.gguf", "size": 10},
+                {"type": "file", "path": "Q4/m-00002-of-00002.gguf", "lfs": {"size": 15}},
+                {"type": "file", "path": "Q5/m-00001-of-00002.gguf", "size": 30},
+                {"type": "file", "path": "Q5/m-00002-of-00002.gguf", "size": 30},
                 {"type": "file", "path": "README.md", "size": 1},
                 {"type": "file", "path": "Q8/m-Q8_0.gguf", "size": 20}]
     monkeypatch.setattr(localai.httpx, "get", lambda *a, **k: type(
@@ -438,8 +441,9 @@ def test_files_do_hf_mostra_so_o_primeiro_shard(monkeypatch):
 
     fs = localai.files("repo/x")
 
-    assert [f["path"] for f in fs] == ["Q4/m-00001-of-00002.gguf", "Q8/m-Q8_0.gguf"]
-    assert fs[0]["shards"] == 2 and fs[1]["quant"] == "Q8_0"
+    assert [f["path"] for f in fs] == ["Q8/m-Q8_0.gguf", "Q4/m-00001-of-00002.gguf", "Q5/m-00001-of-00002.gguf"]
+    assert [f["size"] for f in fs] == [20, 25, 60]
+    assert fs[1]["shards"] == 2 and fs[0]["quant"] == "Q8_0"
 
 
 def _gguf(path, arch: str, antes: list[tuple[str, int, bytes]] = (), tensores: list[tuple[str, int]] = ()):
