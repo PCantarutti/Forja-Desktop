@@ -1,25 +1,39 @@
+import { useState } from "react";
 import type { Task } from "../types";
+import { ChevronDown } from "./icons";
 
 /**
- * Lista de tarefas do turno, dentro do chat logo abaixo da última resposta (como a do Claude Desktop):
- * um cartão com um item por linha e o estado no ícone. Cada pedido tem a sua lista; a de um pedido
- * anterior só aparece, com o rótulo dela, enquanto o pedido novo ainda não criou a própria.
+ * Lista de tarefas do pedido atual, dentro do chat logo abaixo da última resposta (como a do Claude Desktop):
+ * um item por linha, o estado no ícone. Durante o turno fica aberta; terminado o turno, `recolhivel` a fecha
+ * numa linha com o resumo, que abre de novo no clique. Um prompt novo a tira da tela (App.planoDoChat).
  */
-export default function TodosBar({ tasks, antiga }: { tasks: Task[]; antiga?: boolean }) {
+export default function TodosBar({ tasks, recolhivel }: { tasks: Task[]; recolhivel?: boolean }) {
+  const [aberta, setAberta] = useState(false);
   if (!tasks.length) return null;
+  const feitas = tasks.filter((t) => t.status === "done").length;
+  const lista = (
+    <ul className="space-y-2">
+      {tasks.map((t, i) => (
+        <li key={i} className="flex items-start gap-2.5 text-[14px] leading-snug">
+          <Icone status={t.status} />
+          <span className={t.status === "doing" ? "text-fg" : t.status === "done" ? "text-muted line-through decoration-muted/40" : "text-muted"}>
+            {t.text}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+  if (!recolhivel) return <div className="my-4 rounded-xl border border-line px-4 py-3">{lista}</div>;
   return (
-    <div className={`my-4 rounded-xl border border-line px-4 py-3 ${antiga ? "opacity-70" : ""}`}>
-      {antiga && <div className="mb-2 text-xs text-muted">Plano de antes da sua última mensagem</div>}
-      <ul className="space-y-2">
-        {tasks.map((t, i) => (
-          <li key={i} className="flex items-start gap-2.5 text-[14px] leading-snug">
-            <Icone status={t.status} />
-            <span className={t.status === "doing" ? "text-fg" : t.status === "done" ? "text-muted line-through decoration-muted/40" : "text-muted"}>
-              {t.text}
-            </span>
-          </li>
-        ))}
-      </ul>
+    <div className="my-4 rounded-xl border border-line">
+      <button onClick={() => setAberta((v) => !v)} aria-expanded={aberta}
+              className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-[14px] text-fg-2 hover:text-fg">
+        <Icone status={feitas === tasks.length ? "done" : "pending"} />
+        <span>Tarefas</span>
+        <span className="text-muted">{feitas}/{tasks.length} concluída{tasks.length === 1 ? "" : "s"}</span>
+        <ChevronDown className={`ml-auto size-4 shrink-0 text-faint transition-transform ${aberta ? "rotate-180" : ""}`} />
+      </button>
+      {aberta && <div className="border-t border-line px-4 py-3">{lista}</div>}
     </div>
   );
 }

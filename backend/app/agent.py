@@ -322,6 +322,12 @@ class Run:
         """Troca o modo no meio da execução. Libera na hora as aprovações que o novo modo já aceita."""
         self.permission = mode
         self.mode_note = note or f"Modo de permissão: {MODE_LABEL.get(mode, mode)}."
+        # Quem acompanha a execução atualiza o seletor de modo: aprovar o plano trocava o modo só no backend, e a
+        # tela seguia mostrando "Plano" (2026-12-06). Vale também para a aprovação feita do celular.
+        try:
+            asyncio.get_running_loop().create_task(self.publish({"type": "permission", "permission": mode}))
+        except RuntimeError:
+            pass  # fora do loop (testes síncronos): ninguém assina o evento
         freed = 0
         for call_id, (tool, args) in list(self.waiting.items()):
             needs, _ = policy.decide(tool, args, mode)

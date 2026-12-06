@@ -1042,6 +1042,9 @@ export default function App() {
       case "tasks":
         setLiveTasks(ev.tasks);
         break;
+      case "permission": // o modo mudou na execução (plano aprovado, aqui ou no celular): o seletor acompanha
+        if (ev.permission) update({ permission: ev.permission as Permission });
+        break;
       case "board":
         setBoard(ev.board);
         break;
@@ -1449,17 +1452,15 @@ export default function App() {
   }
   const vista: "chat" | "trajetoria" = trajetoriaEm === paginaAtual ? "trajetoria" : "chat";
   const setVista = (v: "chat" | "trajetoria") => setTrajetoriaEm(v === "trajetoria" ? paginaAtual : null);
-  // Lista de tarefas do chat (como no Claude Desktop): a do pedido atual. A de um pedido anterior só aparece,
-  // marcada como antiga, enquanto o pedido novo está rodando e ainda não criou a própria; antes ela ficava
-  // presa na tela para sempre, porque era sempre "a última que a conversa registrou".
-  const planoDoChat = useMemo<{ tasks: Task[]; antiga: boolean }>(() => {
-    if (running && liveTasks?.length) return { tasks: liveTasks, antiga: false };
+  // Lista de tarefas do chat (como no Claude Desktop): só a do pedido atual. Um prompt novo tira a anterior da
+  // tela na hora, e a nova aparece quando o modelo a cria; antes a barra mostrava sempre "a última que a conversa
+  // registrou", e ela ficava presa. Terminado o turno, a lista fica recolhível (TodosBar).
+  const planoDoChat = useMemo<Task[]>(() => {
+    if (running) return liveTasks ?? [];
     const iUser = messages.map((m) => m.role).lastIndexOf("user");
     let i = messages.length - 1;
-    while (i >= 0 && !(messages[i].role === "event" && messages[i].meta?.kind === "tasks")) i--;
-    const tasks = i >= 0 ? ((messages[i].meta?.tasks as Task[] | undefined) ?? []) : [];
-    if (i > iUser) return { tasks, antiga: false };
-    return { tasks: running ? tasks : [], antiga: true };
+    while (i > iUser && !(messages[i].role === "event" && messages[i].meta?.kind === "tasks")) i--;
+    return i > iUser ? ((messages[i].meta?.tasks as Task[] | undefined) ?? []) : [];
   }, [messages, running, liveTasks]);
 
   // Instâncias desta conversa (delegações) + processos vivos, para o indicador embaixo da resposta.
@@ -1880,7 +1881,7 @@ export default function App() {
                 )}
               </div>
             )}
-            {proprio && !so && <TodosBar tasks={planoDoChat.tasks} antiga={planoDoChat.antiga} />}
+            {proprio && !so && <TodosBar key={msgs[lu]?.id} tasks={planoDoChat} recolhivel={!vivo} />}
             {o.status && !o.draft && <div className="my-4 animate-pulse text-sm text-muted">{o.status}</div>}
             {o.stats && (
               <div className="my-3">
