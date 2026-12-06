@@ -166,13 +166,21 @@ PROMISE_RE = re.compile(
     rf"(?:\b(?:vou|irei|vamos|deixa\s+eu|deixe[\s-]me|agora\s+vou)\s+(?:\w+\s+)?(?:{_PT_VERBS})\w*"
     rf"|\b(?:i'll|i\s+will|let\s+me|let's|i'm\s+going\s+to|i\s+am\s+going\s+to)\s+(?:\w+\s+)?(?:{_EN_VERBS})\b)",
     re.I)
+CONDICIONAL_RE = re.compile(
+    r"\b(?:se\s+(?:quiser|preferir|voc[êe]|precisar|sim)|caso\s+(?:queira|prefira|precise)|posso|podemos"
+    r"|pr[óo]xim[ao]\s+(?:sess[ãa]o|vez|conversa)|mais\s+tarde|futuramente"
+    r"|if\s+you|would\s+you|next\s+(?:session|time))\b", re.I)
 
 
 def detect_promise(text: str) -> bool:
     """True se o texto anuncia uma ação ("vou criar", "I'll write"...). Ignora raciocínio e código."""
     _, visible = split_think(text)
-    visible = re.sub(r"```.*?```", "", visible, flags=re.S)
-    return bool(PROMISE_RE.search(visible.replace("’", "'")))
+    visible = re.sub(r"```.*?```", "", visible, flags=re.S).replace("’", "'").strip()
+    if visible.endswith("?"):
+        return False  # termina perguntando ao usuário: o certo é esperar a resposta, não agir
+    # Oferta ou plano para outra hora não é promessa: "Se quiser, vou adicionar testes", "Na próxima sessão vamos..."
+    frases = [f for f in re.split(r"(?<=[.!?])\s+|\n+", visible) if not CONDICIONAL_RE.search(f)]
+    return any(PROMISE_RE.search(f) for f in frases)
 
 
 def looks_like_plan(text: str) -> bool:

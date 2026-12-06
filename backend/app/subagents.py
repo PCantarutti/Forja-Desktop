@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import shutil
 import time
 import uuid
@@ -25,7 +26,7 @@ from typing import AsyncIterator, Callable
 
 from . import apelidos, compact, config, db, gitops, llm, metricas, modelctl, skills, workspace
 from .parsing import parse_text_tool_calls, split_think
-from .tools import Tool, ToolError, register, resolve_path, vision_caps
+from .tools import Tool, ToolError, marcar_lido, register, resolve_path, vision_caps
 
 try:  # localai só existe no Forja desktop; no Docker não há modelo local embutido
     from . import localai
@@ -361,6 +362,15 @@ def _est(messages: list[dict]) -> int:
     return sum(len(json.dumps(m, ensure_ascii=False)) for m in messages) // 4
 
 
+_RESPOSTA = re.compile(r"(?im)^[\s#>*_-]*resposta\W*:")
+
+
+def tem_resposta(relatorio: str) -> bool:
+    """O relatório do explorador tem a seção RESPOSTA, mesmo em markdown ("**Resposta**:", "## RESPOSTA:"):
+    a busca exata por "RESPOSTA:" cobrava duas vezes e depois descartava um relatório bom."""
+    return bool(_RESPOSTA.search(relatorio or ""))
+
+
 def _files(raw) -> list[str]:
     """Modelo pequeno às vezes manda 'a.py, b.py' em vez de lista. Aceita os dois."""
     itens = raw.split(",") if isinstance(raw, str) else (raw if isinstance(raw, list) else [])
@@ -380,6 +390,10 @@ def _context(root: Path, files: list[str]) -> str:
             continue
         corte = texto[:saldo]
         saldo -= len(corte)
+        if len(corte) == len(texto):
+            # "Já lidos para você": o Worker que editava um arquivo do contrato era recusado com "ainda não foi
+            # lido", e cada arquivo queimava 1 dos 15 passos dele relendo.
+            marcar_lido(resolve_path(root, caminho))
         partes.append(f"--- {caminho}\n{corte}"
                       + ("\n… (truncado; use read_file para o resto)" if len(corte) < len(texto) else ""))
         if saldo <= 0:
@@ -419,16 +433,13 @@ async def _setup(spec: dict, run_obj, sub_effort: str, persona: dict | None = No
     via = "prompt" if setting["tool_mode"] == "text" else "native"
     caps = vision_caps(await llm.capabilities(provider, model), setting["vision"])
     # Coisa da conversa principal: plano, goal e orquestração não são papel de quem recebe a tarefa.
-    excluir = {"delegate_task", "exit_plan_mode", "create_goal", "get_goal", "update_goal"}
+    # ask_user e explore também: o _run_call recusa as duas de subagente sempre, e no schema só gastavam um passo
+    # para receber erro (revisão de guardas, 2026-12-06).
+    excluir = {"delegate_task", "exit_plan_mode", "create_goal", "get_goal", "update_goal", "ask_user", "explore"}
     permitidas = set(persona["tools"]) if persona and persona["tools"] else (
         set(WORKER_TOOLS) if focado else None)
     if permitidas is not None:  # tudo o que não está na lista nem aparece para ele
         excluir |= {t.name for t in available_tools(caps, run_obj.permission) if t.name not in permitidas}
-    # Persona que lista ferramentas continua ganhando o ask_user de brinde (comportamento de sempre);
-    # o Worker de contrato não, porque _run_call recusa ask_user de subagente e o schema só ocuparia
-    # janela para devolver erro.
-    if not focado and not (persona and persona.get("source") == "embutido"):  # o explorador também não
-        excluir.discard("ask_user")
     tools = available_tools(caps, run_obj.permission, exclude=excluir)
     conteudo = system_prompt(via, caps, exclude=excluir, permission=run_obj.permission,
                              effort=sub_effort) + SUB_PROMPT
@@ -729,7 +740,7 @@ async def _run(conv_id: int, call: dict, req, run_obj, out: dict,
                                    for c in calls] or None,
                     "meta": {"stats": stats}})}
             if not calls:
-                if (persona and persona.get("source") == "embutido" and "RESPOSTA:" not in visible
+                if (persona and persona.get("source") == "embutido" and not tem_resposta(visible)
                         and cobrancas < MAX_COBRANCAS_RELATORIO and i + 1 < config.SUBAGENT_MAX_ITERATIONS):
                     # Na validação o gpt-oss escreveu a próxima chamada como texto ({"path": ...}) e isso
                     # virava o "relatório". Cobra o formato: chamar a ferramenta de verdade ou relatar.

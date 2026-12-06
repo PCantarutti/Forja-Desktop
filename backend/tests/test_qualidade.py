@@ -33,6 +33,17 @@ def _conclui(code, conv):
         taskdb.set_status(code, st, conv)
 
 
+@pytest.mark.parametrize("texto,esperado", [
+    ("VEREDITO: ok\ntudo certo", True),
+    ("**VEREDITO: ok**\n- nada a ajustar", True),
+    ("<think>olhando os prints</think>\nVeredito: OK", True),
+    ("VEREDITO: ajustar\n- botão cortado", False),
+    ("O layout está ok, mas VEREDITO: ajustar", False),
+])
+def test_veredito_aprovado_tolera_markdown_e_raciocinio(texto, esperado):
+    assert qualidade.aprovado(texto) is esperado
+
+
 def _ferramenta(conv, nome, conteudo, argumentos=None, status="ok"):
     with db.session() as s:
         s.add(db.Message(conversation_id=conv, role="tool", name=nome, status=status, content=conteudo,

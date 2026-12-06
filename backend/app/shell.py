@@ -345,8 +345,10 @@ def _log(name: str, tail: int) -> str:
 # Comando que sobe servidor de desenvolvimento e não termina. Rodado por run_command (ou como comando
 # de verificação de tarefa) ele só acaba no timeout, e a tarefa vira falha sem ter falhado.
 SERVIDOR_DEV = re.compile(
-    r"(?:^|[;&|]\s*)(?:npm\s+(?:run\s+)?(?:dev|start|serve|preview)|pnpm\s+(?:run\s+)?(?:dev|start)|"
-    r"yarn\s+(?:run\s+)?(?:dev|start)|npx\s+(?:vite|next\s+dev|serve)\b(?!\s+build)|vite(?:\s+(?!build)|\s*$)|"
+    # (?=…) no fim do script: `npm run dev:db:migrate`, `npm run devcheck` e `npm run start:once` terminam e eram
+    # recusados como servidor (revisão de guardas, 2026-12-06)
+    r"(?:^|[;&|]\s*)(?:(?:npm\s+(?:run\s+)?(?:dev|start|serve|preview)|pnpm\s+(?:run\s+)?(?:dev|start)|"
+    r"yarn\s+(?:run\s+)?(?:dev|start))(?=$|[\s;&|])|npx\s+(?:vite|next\s+dev|serve)\b(?!\s+build)|vite(?:\s+(?!build)|\s*$)|"
     r"next\s+dev|python\d?\s+-m\s+http\.server|flask\s+run|uvicorn\s|php\s+-S)", re.I)
 # sem ) ] > aspas e vírgula no fim: o http.server anuncia "(http://127.0.0.1:8000/) ...", e no Windows, com
 # IPv6, "(http://[::]:8080/)" — sem o [::] a porta não saía e o servidor sumia da lista do navegador.

@@ -45,8 +45,16 @@ def normaliza(texto: str) -> str:
 
 
 def assinatura_erro(texto: str) -> str:
-    """Primeira linha do erro, sem números, caminhos nem o que está entre aspas."""
-    linha = next((ln for ln in (texto or "").splitlines() if ln.strip()), "")
+    """Primeira linha do erro, sem números, caminhos nem o que está entre aspas.
+
+    Comando que falhou (run_command: "exit code: N" + saída) assina pelas últimas linhas da saída, onde fica o
+    erro de verdade: pela 1ª linha todo comando que falhava era "exit code: #" e três falhas quaisquer (pytest
+    num ciclo de TDD, `where node`...) viravam "o mesmo erro voltou 3 vezes" com bloqueio."""
+    linhas = [ln for ln in (texto or "").splitlines() if ln.strip()]
+    if linhas and linhas[0].lower().startswith("exit code:"):
+        linha = " | ".join(linhas[1:][-3:]) or linhas[0]
+    else:
+        linha = linhas[0] if linhas else ""
     return _NUM.sub("#", _CAMINHO.sub("<p>", _ASPAS.sub("<s>", linha))).strip().lower()[:200]
 
 
@@ -105,7 +113,7 @@ class Placar:
         self.ultimo = (texto or "")[:300]
         ok = status == "ok"
         caminho = str(args.get("path") or "")
-        if not ok:
+        if not ok and status != "rejeitada":  # recusa sua (ou da Maestro) não é o modelo errando
             if (s := assinatura_erro(texto)):
                 self.erros[s] += 1
             baixo = (texto or "").lower()

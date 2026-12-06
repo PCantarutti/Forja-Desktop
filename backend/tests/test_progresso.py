@@ -35,6 +35,32 @@ def test_mesmo_erro_com_chamadas_diferentes():
     assert nivel == 2 and "mesmo erro voltou 3" in motivo
 
 
+def test_comandos_que_falham_por_motivos_diferentes_nao_sao_o_mesmo_erro():
+    p = Placar()
+    for cmd, saida in [("where node", "INFO: Could not find files for the given pattern(s)."),
+                       ("pytest -q", "FAILED tests/test_a.py::test_soma - assert 3 == 4\n1 failed in 0.2s"),
+                       ("npm run build", "src/App.tsx(3,1): error TS2304: Cannot find name 'x'.")]:
+        _ok(p, "run_command", {"command": cmd}, f"exit code: 1\n{saida}", status="erro")
+    assert p.avalia()[0] != 2
+
+
+def test_o_mesmo_teste_falhando_tres_vezes_ainda_e_o_mesmo_erro():
+    p = Placar()
+    for i in range(3):
+        _ok(p, "run_command", {"command": "pytest -q"},
+            f"exit code: 1\n=== {i} ===\nFAILED tests/test_a.py::test_soma - assert 3 == 4\n1 failed in 0.{i}s",
+            status="erro")
+    nivel, motivo, _ = p.avalia()
+    assert nivel == 2 and "mesmo erro voltou 3" in motivo
+
+
+def test_rejeicao_do_usuario_nao_conta_como_erro_do_modelo():
+    p = Placar()
+    for i in range(3):
+        _ok(p, "write_file", {"path": f"a{i}.py"}, "O usuário rejeitou esta alteração.", status="rejeitada")
+    assert p.avalia()[0] != 2
+
+
 def test_passos_sem_progresso_lembra_e_depois_intervem():
     p = Placar()
     niveis = []

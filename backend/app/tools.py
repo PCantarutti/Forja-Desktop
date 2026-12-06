@@ -276,9 +276,23 @@ def resolve_leitura(root: Path, path: str | None) -> Path:
 # ---------------------------------------------------------------- ler antes de escrever
 # Portado da fs-observation-policy do DeepSeek Harness. Editar de memória — o modelo "lembra" como
 # o arquivo era, ou o arquivo mudou por um comando depois da leitura — é a origem de old_str que
-# não bate e de write_file que apaga o que ele nunca viu. O dicionário é por execução (contextvar
-# que o agente liga); fora de uma execução (testes, rotas da API) não há checagem.
+# não bate e de write_file que apaga o que ele nunca viu. O dicionário é da conversa (contextvar que o
+# agente liga a cada execução); fora de uma execução (testes, rotas da API) não há checagem.
 LIDOS: contextvars.ContextVar[dict | None] = contextvars.ContextVar("forja_lidos", default=None)
+# Vale entre turnos: zerar a cada mensagem recusava editar o arquivo que a IA tinha acabado de escrever no
+# turno anterior (conversa 300, 2026-12-06). O que muda por fora a versão (mtime, tamanho) pega; o que some
+# do contexto (resumo, retroceder) chama esquecer_lidos.
+# ponytail: em memória — reiniciar o backend esquece tudo e pede uma leitura a mais, nunca de menos.
+_LIDOS_CONVERSA: dict[str, dict] = {}
+
+
+def lidos_da_conversa(conv_id) -> dict:
+    return _LIDOS_CONVERSA.setdefault(str(conv_id), {})
+
+
+def esquecer_lidos(conv_id) -> None:
+    """O conteúdo lido saiu do contexto do modelo (resumo, retroceder): editar pede ler de novo."""
+    _LIDOS_CONVERSA.get(str(conv_id), {}).clear()
 
 
 def _versao(p: Path) -> tuple[int, int]:
@@ -299,7 +313,8 @@ def _observado(root: Path, p: Path) -> None:
         return
     visto = lidos.get(str(p))
     if visto is None:
-        raise ToolError(f"Não dá para alterar '{_rel(root, p)}': o arquivo ainda não foi lido nesta conversa. "
+        raise ToolError(f"Não dá para alterar '{_rel(root, p)}': o arquivo ainda não foi lido nesta conversa, "
+                        "ou a leitura saiu do contexto (histórico resumido ou retrocedido). "
                         "Leia com read_file e tente de novo.")
     if visto != _versao(p):
         raise ToolError(f"'{_rel(root, p)}' mudou depois da sua última leitura (outro comando ou o usuário "
@@ -496,6 +511,12 @@ def _apply_edit(root: Path, args: dict) -> tuple[Path, str, str, int]:
     _observado(root, p)
     edits = _edits(args)
     old = novo = _read_text(p)
+    if "\r\n" in old:
+        # O read_file mostra as linhas sem o \r: o modelo manda \n e, num arquivo CRLF (Git no Windows), todo
+        # old_str de 2+ linhas dava "não encontrado". O trecho segue o fim de linha do arquivo.
+        def crlf(t):
+            return t.replace("\r\n", "\n").replace("\n", "\r\n") if isinstance(t, str) else t
+        edits = [{**e, "old_str": crlf(e.get("old_str")), "new_str": crlf(e.get("new_str"))} for e in edits]
     trocas = 0
     for i, edit in enumerate(edits, 1):
         onde = f"Edição {i}: " if len(edits) > 1 else ""

@@ -115,7 +115,38 @@ def chained(command: str) -> bool:
 def destructive_command(command: str) -> bool:
     """True se o comando apaga dados, mexe no sistema ou publica algo: pergunta mesmo no bypass."""
     c = command or ""
-    return bool(DESTRUCTIVE.search(c) or DESTRUCTIVE_EXTRA.search(c))
+    if DESTRUCTIVE_EXTRA.search(c) or SUBSTITUICAO_DESTRUTIVA.search(c):
+        return True
+    return any(_trecho_destrutivo(p) for p in partes(c))
+
+
+# Os nomes de DESTRUCTIVE valem só como o PROGRAMA de um trecho, não como palavra solta: `npm run format`,
+# `ruff format .`, `pytest -k del` e `git commit -m "add del button"` perguntavam até no Ignorar permissões
+# (revisão de guardas, 2026-12-06). Quem só embrulha outro comando é atravessado.
+_PALAVRA_DESTRUTIVA = re.compile(DESTRUCTIVE.pattern.split(r"\s*", 1)[1].replace(r"(?=$|[\s;&|)])", "") + "$", re.I)
+SUBSTITUICAO_DESTRUTIVA = re.compile(r"(?:\$\(|`)\s*" + _PALAVRA_DESTRUTIVA.pattern.rstrip("$") + r"(?=$|[\s;&|)`])", re.I)
+EMBRULHA = {"cmd", "cmd.exe", "/c", "/k", "/s", "powershell", "powershell.exe", "pwsh", "pwsh.exe", "-command", "-c",
+            "-noprofile", "-nop", "-executionpolicy", "bypass", "bash", "sh", "zsh", "wsl", "xargs", "env", "nohup",
+            "time", "exec", "call", "start", "nice", "-r", "&"}
+
+
+def _trecho_destrutivo(trecho: str) -> bool:
+    try:
+        crus = shlex.split(trecho, posix=False)
+    except ValueError:
+        crus = trecho.split()
+    toks = [t.strip("\"'") for t in crus]
+    for t in toks:
+        nome = t.lstrip("(`").removeprefix("$(").rstrip(")`")
+        if _PALAVRA_DESTRUTIVA.match(nome):
+            return True
+        if " " in t:  # bash -c "rm -rf x", cmd /c "del a": o comando de dentro
+            return destructive_command(t)
+        if nome.lower() not in EMBRULHA:
+            break
+    # find . -exec rm {} \;  /  find . -delete
+    return any((t in ("-exec", "-execdir", "-ok") and i + 1 < len(toks) and _PALAVRA_DESTRUTIVA.match(toks[i + 1]))
+               or t == "-delete" for i, t in enumerate(toks))
 
 
 def destructive_args(args: dict) -> bool:
@@ -193,7 +224,9 @@ def decide(tool, args: dict, mode: str) -> tuple[bool, str | None]:
     """(precisa de aprovação?, motivo da liberação) para uma ferramenta que altera algo."""
     if not tool.mutating:
         return False, None
-    if mode == "plan":  # nem deveria chegar aqui: no modo Plano essas ferramentas não são enviadas
+    if mode == "plan":  # no Plano só passa leitura/teste do run_command (agent.leitura_no_plano); o resto é barrado antes
+        if tool.name == "run_command" and safe_command(str((args or {}).get("command") or "")):
+            return False, "leitura no modo Plano"
         return True, None
     achada = _rule(tool.name, args)
     # Apagar/formatar/desligar/sudo pergunta em qualquer modo — só uma regra exata dispensa o card.

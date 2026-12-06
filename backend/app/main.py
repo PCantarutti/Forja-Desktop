@@ -30,7 +30,7 @@ from . import (baterias, board, board_auto, checkpoints, convencoes, mcp_servido
 from .agent import RUNS, Run, RunRequest, _load, _save, active_run
 from .browser import MANAGER
 from .parsing import split_think
-from .tools import REGISTRY, SPILL_DIR, ToolError
+from .tools import REGISTRY, SPILL_DIR, ToolError, esquecer_lidos
 from . import assistente, design_modelos, design_repo, design_revisao, financas, maestro, tts, youtube
 
 
@@ -3759,6 +3759,7 @@ def rewind(conv_id: int, body: dict):
         c = _get_conv(s, conv_id)
         out = {"messages": [m.to_dict() for m in c.messages], "removed": len(removed), "restored": restored}
     mirror.write(conv_id)  # turnos apagados somem do espelho também
+    esquecer_lidos(conv_id)  # as leituras dos turnos apagados saíram do contexto
     return out
 
 
@@ -3796,6 +3797,24 @@ async def queue_message(run_id: str, body: dict):
         return {"ok": True, "pending": 0, "claude": True}
     run.queue.append(content)
     await run.publish({"type": "queued", "content": content, "pending": len(run.queue)})
+    _acorda_fila(run, bool(body.get("agora")))
+    return {"ok": True, "pending": len(run.queue)}
+
+
+def _acorda_fila(run, agora: bool) -> None:
+    # Sem isto a mensagem esperava o fim do turno quando ele estava parado esperando subagente em segundo plano.
+    run.acorda.set()
+    if agora:
+        run.agora.set()  # corta a geração em andamento; em ferramenta rodando, entra assim que ela terminar
+
+
+@app.post("/api/runs/{run_id}/agora")
+async def queue_agora(run_id: str):
+    """"Enviar agora" de uma mensagem que já está na fila (como no Claude)."""
+    run = _get_run(run_id)
+    if run.finished:
+        raise HTTPException(409, "A execução já terminou; envie normalmente")
+    _acorda_fila(run, True)
     return {"ok": True, "pending": len(run.queue)}
 
 

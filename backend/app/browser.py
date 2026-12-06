@@ -87,6 +87,14 @@ MARKER = "about:blank?forja="  # URL inicial de uma aba nativa: identifica a vie
 MARKER_WAIT = 8.0  # segundos para o Electron criar a view depois do `create`
 HOST_PING = 30.0   # keepalive do canal do Electron (o fetch do Node corta resposta parada há 300 s)
 ERROR_PREFIXES = ("pageerror", "console.error", "requestfailed")
+# Ruído que não é defeito da página: o navegador pede /favicon.ico sozinho, e pedido cancelado por navegação ou
+# recarga (HMR) vira net::ERR_ABORTED. Contados como erro, travavam a entrega da Maestro e criavam tarefa de correção.
+RUIDO_CONSOLE = re.compile(r"favicon\.ico|net::ERR_ABORTED", re.I)
+
+
+def erro_de_console(linha: str) -> bool:
+    msg = linha.split("] ", 1)[-1]
+    return msg.startswith(ERROR_PREFIXES) and not RUIDO_CONSOLE.search(msg)
 
 # Conversa dona das chamadas de ferramenta em andamento (agent.run_agent define no início do run).
 CURRENT_KEY: contextvars.ContextVar[str] = contextvars.ContextVar("forja_browser_key", default=SCRATCH)
@@ -699,7 +707,7 @@ async def navigate(_root: Path, args: dict) -> str:
     page = await s.ensure()
     before = len(s.logs)
     await s._goto(page, url)
-    errs = [l for l in list(s.logs)[before:] if l.split("] ", 1)[-1].startswith(ERROR_PREFIXES)]
+    errs = [l for l in list(s.logs)[before:] if erro_de_console(l)]
     return f"{await _summary(page)}\nErros de console desde o load: {len(errs)}\nChame browser_read para ver a página."
 
 
@@ -732,7 +740,7 @@ async def validate(_root: Path, args: dict) -> str:
     partes = [await _summary(page)]
 
     novos = list(s.logs)[antes:]
-    erros = [l for l in novos if l.split("] ", 1)[-1].startswith(ERROR_PREFIXES)]
+    erros = [l for l in novos if erro_de_console(l)]
     cabeca = f"ERROS DE CONSOLE: {len(erros)}"
     partes.append(NL.join([cabeca, *erros[-20:]]) if erros else cabeca + " (nenhum)")
 

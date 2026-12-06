@@ -460,7 +460,7 @@ export default function App() {
   const runId = useRef<string | null>(null);
   const streamCtl = useRef<AbortController | null>(null);
   // Só acompanha o fim da conversa enquanto o usuário estiver no fim: se ele subir, a rolagem fica onde está.
-  const { ref: scroller, fim: fimDoChat, onScroll: seguirFim, colar } = useStickyBottom<HTMLDivElement>([messages, draft, approvals]);
+  const { ref: scroller, fim: fimDoChat, onScroll: seguirFim, colar } = useStickyBottom<HTMLDivElement>([messages, draft, approvals, queued]);
 
   const update = (p: Partial<Settings>) => {
     if (section === "maestro" && (p.provider !== undefined || p.model !== undefined)) {
@@ -1886,6 +1886,28 @@ export default function App() {
                 />
               </div>
             )}
+            {proprio && !so && queued.length > 0 && (
+              // Como no Claude: a mensagem na fila fica no chat, sempre abaixo da última resposta, até entrar
+              // (no próximo passo do agente, ou já, pelo "Enviar agora", que corta a resposta em andamento)
+              <div className="my-4 flex flex-col items-end gap-3">
+                {queued.map((q, i) => (
+                  <div key={i} className="flex max-w-[80%] flex-col items-end gap-1">
+                    <div className="rounded-2xl bg-raised px-4 py-3 whitespace-pre-wrap text-fg-2 opacity-80" title="Na fila">
+                      {q}
+                    </div>
+                    <button
+                      onClick={() => runId.current && api.post(`/runs/${runId.current}/agora`).catch((e) =>
+                        // o app instalado serve este dist com o backend dele: sem a rota nova, diz o porquê
+                        setError(/404|not found/i.test(e.message) ? "\"Enviar agora\" precisa da versão nova do Forja; a mensagem segue na fila." : e.message))}
+                      title="Interrompe a resposta em andamento e entrega esta mensagem já (em ferramenta rodando, assim que ela terminar)"
+                      className="px-1 text-xs text-muted hover:text-fg"
+                    >
+                      Enviar agora
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
       </>
     );
   };
@@ -2052,16 +2074,6 @@ export default function App() {
         )}
         {section === "agent" && <GoalStrip convId={currentId} refreshKey={messages.length} />}
         <TodosBar tasks={tarefasAtuais} live={running} />
-        {queued.length > 0 && (
-          <div className="mb-1 flex flex-wrap items-center gap-1.5 text-xs text-muted">
-            <span className="text-faint">na fila:</span>
-            {queued.map((q, i) => (
-              <span key={i} className="max-w-72 truncate rounded-full bg-raised px-2 py-0.5" title={q}>
-                {q}
-              </span>
-            ))}
-          </div>
-        )}
         {(mentionHits.length > 0 || conversasCitaveis.length > 0) && (
           <div className="mb-2 max-h-56 overflow-y-auto rounded-xl border border-line bg-bg py-1 text-sm">
             {conversasCitaveis.map((c) => (

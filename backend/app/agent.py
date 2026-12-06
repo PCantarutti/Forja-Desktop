@@ -24,8 +24,8 @@ from . import browser, busca, desktop, documentos, shell, subagents, tasks, web,
 from . import board, codebusca, codigo, exploracoes, goals, hooks, sandbox, lsp, revisor, sessoes, skills, terminal  # noqa: F401  (terminal registra terminal_*; codigo registra tree, ast, imports; codebusca registra code_search; board registra board_card)
 from .parsing import (LoopDetector, aviso_repeticao, detect_promise, looks_like_plan, parse_text_tool_calls,
                       split_think)
-from .tools import (EXTRA, LIDOS, REGISTRY, Tool, ToolError, active, blocked, execute, get_tool, preview_tool,
-                    resolve_path, spill, vision_caps)
+from .tools import (EXTRA, LIDOS, REGISTRY, Tool, ToolError, active, blocked, esquecer_lidos, execute, get_tool,
+                    lidos_da_conversa, marcar_lido, preview_tool, resolve_path, spill, vision_caps)
 
 MAX_NUDGES = 2
 CONTEXTO_PREFIXO = "Contexto atual de execução."  # 1ª linha da mensagem 'contexto' (o anel conta como sistema)
@@ -183,7 +183,8 @@ class Run:
         self.queue: list[str] = []      # mensagens enviadas pelo usuário durante a execução (entram no próximo passo)
         self.avisos: list[str] = []     # término de processo/subagente em segundo plano (entram no próximo passo)
         self.filhos: dict[str, dict] = {}  # subagentes em segundo plano: id -> {task, tarefa, inicio}
-        self.acorda = asyncio.Event()   # algo chegou em `avisos` (o fim do turno espera por isso)
+        self.acorda = asyncio.Event()   # algo chegou em `avisos` ou na fila (o fim do turno espera por isso)
+        self.agora = asyncio.Event()    # "Enviar agora": corta a geração em andamento e a fila entra já
         self.escritas: dict[str, int] = {}  # arquivo -> alterações neste turno (freio de reescrita)
         self.stop_hooks = 0            # vezes que um hook stop segurou o fim do turno (teto MAX_STOP_HOOKS)
         self.tasks: list[dict] = []     # lista de tarefas do agente (update_tasks), estado mais recente
@@ -917,6 +918,12 @@ def bloqueada_no_plano(name: str) -> bool:
         return False
 
 
+def leitura_no_plano(name: str, args: dict) -> bool:
+    """Comando de leitura/teste conhecido (git log, git diff, pytest...) roda no modo Plano: investigar é o
+    trabalho do Plano, e recusar tudo do run_command deixava o modelo sem ver histórico nem testes."""
+    return name == "run_command" and policy.safe_command(str(args.get("command") or ""))
+
+
 CHAT_TOOLS = ("web_search", "fetch_url", "remember", "recall")
 
 
@@ -1194,6 +1201,9 @@ async def _compact(conv_id: int, msgs: list, req: RunRequest, ctx_max: int) -> A
         return
     if summary:
         m = _save(conv_id, role="event", content=summary, meta={"kind": "summary", "covers_until": until})
+        # Só no resumo: a poda roda a cada volta com o contexto cheio e mantém os últimos resultados inteiros;
+        # zerar nela recusaria o edit logo depois do read.
+        esquecer_lidos(conv_id)
         yield {"type": "event", "message": m.to_dict()}
 
 
@@ -1237,9 +1247,11 @@ def _processamento(done: dict, ttft: float | None) -> dict | None:
     return None
 
 
-def _save_partial(conv_id: int, content: str, reasoning: str) -> None:
+def _save_partial(conv_id: int, content: str, reasoning: str):
     if content or reasoning:
-        _save(conv_id, role="assistant", content=split_think(content)[1], thinking=reasoning, meta={"partial": True})
+        return _save(conv_id, role="assistant", content=split_think(content)[1], thinking=reasoning,
+                     meta={"partial": True})
+    return None
 
 
 def _alerta(run: "Run", conv_id: int, texto: str) -> list[dict]:
@@ -1261,7 +1273,7 @@ async def run_agent(conv_id: int, req: RunRequest, run: Run) -> AsyncIterator[di
     browser.CURRENT_KEY.set(str(conv_id))  # ferramentas browser_* agem na sessão desta conversa
     shell.CONV.set(str(conv_id))           # processo de fundo fica marcado com a conversa que o subiu
     memory.index(refresh=True)  # congela o índice do turno: system prompt estável = cache do llama.cpp vivo
-    LIDOS.set({})  # ler antes de editar vale por execução (tools._observado)
+    LIDOS.set(lidos_da_conversa(conv_id))  # ler antes de editar vale pela conversa (tools._observado)
     laco = asyncio.get_running_loop()
     # Processo de fundo que termina avisa esta conversa: entra no turno em andamento ou abre outro.
     shell.AO_TERMINAR.set(lambda texto: laco.call_soon_threadsafe(acordar, conv_id, texto, req))
@@ -1562,11 +1574,14 @@ async def run_agent(conv_id: int, req: RunRequest, run: Run) -> AsyncIterator[di
                      "max_tokens": max(2048, min(livre, teto_livre // 2))}
         fluxo = ate_cancelar(llm.chat_stream(req.provider, req.model, messages, tools, config.NUM_CTX, req.effort,
                                              **extra_llm), run.cancel)
-        cortado = False
+        cortado = interrompido = False
         try:
             async for kind, val in fluxo:
                 if maestro_mode and run.paused:  # a pausa corta a resposta no meio; o passo é refeito ao continuar
                     cortado = True
+                    break
+                if run.agora.is_set() and run.queue:  # "Enviar agora": a mensagem da fila entra no meio da resposta
+                    interrompido = True
                     break
                 if kind != "done" and t_first is None:
                     t_first = time.monotonic()
@@ -1640,6 +1655,18 @@ async def run_agent(conv_id: int, req: RunRequest, run: Run) -> AsyncIterator[di
             break
         if cortado:   # nada da resposta cortada vai ao histórico: a próxima volta gera o passo inteiro de novo
             yield {"type": "assistant_discard"}
+            iterations -= 1
+            continue
+        if interrompido:  # como no Claude: o que já saiu fica (parcial), a mensagem entra e o modelo segue dali
+            yield {"type": "assistant_discard"}
+            if parcial := _save_partial(conv_id, content, reasoning):
+                yield {"type": "message", "message": parcial.to_dict()}
+            for ev in _flush_queue(conv_id, run):
+                yield ev
+            run.agora.clear()
+            nudges = 0
+            loop = LoopDetector()
+            placar.usuario()
             iterations -= 1
             continue
         if degenerou:
@@ -2353,7 +2380,7 @@ async def _run_call(conv_id: int, call: dict, req: RunRequest, run: Run, caps: s
         result("erro", f"Argumentos não são JSON válido (se a resposta foi cortada no limite de geração, "
                        f"divida em partes menores: um arquivo ou trecho por chamada): {args['__raw__'][:200]}")
         return
-    if run.permission == "plan" and bloqueada_no_plano(name):
+    if run.permission == "plan" and bloqueada_no_plano(name) and not leitura_no_plano(name, args):
         # O catálogo não muda no modo Plano (prefixo estável); quem segura a escrita é isto.
         result("erro", "Modo Plano: esta ferramenta não roda até o plano ser aprovado. Termine de investigar "
                        "e chame exit_plan_mode.")
@@ -2385,7 +2412,7 @@ async def _run_call(conv_id: int, call: dict, req: RunRequest, run: Run, caps: s
         async for ev in subagents.run(conv_id, sub, req, run, out, _run_call):
             yield ev
         relatorio = re.sub(r"^\[Relatório do subagente[^\]]*\]\n", "", out.get("text") or "")
-        if out.get("status") == "ok" and "RESPOSTA:" not in relatorio:
+        if out.get("status") == "ok" and not subagents.tem_resposta(relatorio):
             # Sem o formato não há relatório (na validação veio só a próxima chamada escrita como texto):
             # gravar isso deixaria um EXP inútil que a Maestro depois confiaria.
             out.update(status="erro", text="O explorador não entregou o relatório (nada foi guardado). "
@@ -2561,6 +2588,10 @@ async def _run_call(conv_id: int, call: dict, req: RunRequest, run: Run, caps: s
         if hook_out:
             res = f"{res}\n\n{hook_out}"
             meta["hooks"] = hook_out
+            if name in ("write_file", "edit_file") and args.get("path"):
+                # Formatador do projeto (prettier...) reescreveu o que o modelo acabou de escrever: não é "outro
+                # mexeu". Sem isto toda 2ª edição no arquivo era recusada pedindo read_file.
+                marcar_lido(resolve_path(workspace.root(), args["path"]))
         if name in ("write_file", "edit_file") and (alvo := str(args.get("path") or "")):
             # Reescrever o mesmo arquivo de novo e de novo é sinal de abordagem travada: na sessão do Qwen
             # no dsh foram 8 reescritas do mesmo modal em 20 min brigando com um aviso de lint.

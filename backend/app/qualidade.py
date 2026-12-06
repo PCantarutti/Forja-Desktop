@@ -21,7 +21,17 @@ import re
 from pathlib import Path
 
 from . import config, db, llm, taskdb, workspace
+from .parsing import split_think
 from .tools import Tool, ToolError, register_extra
+
+_VEREDITO_OK = re.compile(r"veredito\W*:\W*ok\b", re.I)
+
+
+def aprovado(veredito: str) -> bool:
+    """1ª linha do veredito diz ok. Tolera markdown (**VEREDITO: ok**) e <think> antes: a comparação exata
+    lia aprovação como reprovação e criava a tarefa "Ajustes visuais" à toa."""
+    texto = split_think(veredito or "")[1].strip()
+    return bool(_VEREDITO_OK.search(texto.split("\n", 1)[0]))
 
 FRAMEWORKS = ("react", "vue", "svelte", "vite", "next", "nuxt", "@angular/core", "solid-js", "preact", "astro")
 GUIA = ".forja/knowledge/frontend.md"
@@ -186,7 +196,7 @@ async def _visual_review(_root: Path, args: dict) -> dict:
                                            carregar=rota.caminho == "trocar-modelo", slot=rota.slot)
     except (ToolError, llm.LLMError) as e:
         return {"text": f"REVISÃO VISUAL INDISPONÍVEL: {e}. O visual NÃO foi julgado.", "attachments": anexos}
-    ok = veredito.upper().startswith("VEREDITO: OK")
+    ok = aprovado(veredito)
     texto = f"Revisão visual ({spec['model']}):\n{veredito}"
     if not ok and conv is not None:
         problemas = [l.lstrip("- ").strip() for l in veredito.splitlines()[1:] if l.strip().startswith("-")]
@@ -233,7 +243,7 @@ def faltas_para_entregar(conv_id: int, desde, root: Path) -> list[str]:
         # E8: pulada por VRAM não é aprovada: o usuário precisa saber que ninguém julgou o visual
         faltas.append("a revisão visual foi PULADA (sem VRAM para o modelo de visão junto): o visual não foi julgado — "
                       "avise o usuário para conferir os prints, ou carregue um modelo com visão e rode de novo")
-    elif not (revisoes[-1].split("\n", 1)[-1].upper().startswith("VEREDITO: OK")
+    elif not (aprovado(revisoes[-1].split("\n", 1)[-1])
               or "REVISÃO VISUAL INDISPONÍVEL" in revisoes[-1]):
         faltas.append("a revisão visual pediu ajustes: execute as tarefas criadas e rode visual_review de novo")
     return faltas

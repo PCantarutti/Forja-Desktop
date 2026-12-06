@@ -395,13 +395,17 @@ def bloco() -> str:
 def _session_note(_root: Path, args: dict) -> str:
     conv = taskdb.CONV.get()
     # A nota é o ato de encerrar: funcionalidade em validação fecha junto — se a Maestro validou
-    # mesmo (senão recusa, antes de gravar qualquer coisa). Sem parâmetro para isso: um modelo
-    # pequeno esquecia o feature_id e dizia que tinha passado.
-    fechadas = taskdb.encerra_validadas(conv) if conv is not None else []
+    # mesmo. Sem parâmetro para isso: um modelo pequeno esquecia o feature_id e dizia que tinha passado.
+    # A nota é gravada antes, sempre: recusar tudo perdia a passagem para a próxima conversa só porque
+    # a entrega ainda não podia fechar (revisão de guardas, 2026-12-06).
     nome = write(workspace.root(), conv, args.get("objective"), args.get("result"),
                  args.get("decisions") or [], args.get("problems") or [], args.get("next_step"))
     if conv is not None:
         sync(conv)
+    try:
+        fechadas = taskdb.encerra_validadas(conv) if conv is not None else []
+    except ToolError as e:
+        raise ToolError(f"Nota gravada em {SESSOES}/{nome}, mas a funcionalidade NÃO foi encerrada. {e}") from None
     return (f"Nota gravada em {SESSOES}/{nome}"
             + "".join(f"; funcionalidade '{t}' encerrada" for t in fechadas)
             + f". Se algo estrutural mudou, atualize {config.PROJECT_MEMORY_FILE}, {PASTA}/architecture.md "

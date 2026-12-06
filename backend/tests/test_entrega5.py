@@ -301,6 +301,9 @@ def test_chat_mode_sends_only_web_and_memory_tools(monkeypatch):
     "rm -rf build", "sudo apt install x", "git reset --hard", "git push -f origin main",
     "docker system prune -f", "npm run build && del dist", "$(rm -rf /)", "shutdown /s",
     "Remove-Item dist -Recurse", "chmod 777 .", "taskkill /F /IM python.exe", "npm publish",
+    # embrulhados em outro comando
+    "cmd /c del a.txt", 'bash -c "rm -rf build"', "ls | xargs rm", "echo `rm -rf x`", "format C:",
+    "find . -name '*.log' -delete", "find . -exec rm {} ;", "Get-ChildItem *.tmp | Remove-Item",
 ])
 def test_destructive(cmd):
     assert policy.destructive_command(cmd)
@@ -309,6 +312,9 @@ def test_destructive(cmd):
 @pytest.mark.parametrize("cmd", [
     "npm install", "node server.js", "python manage.py migrate", "git push", "docker compose up -d",
     "echo oi > f.txt", "mkdir -p a/b", "cp a b", "pytest -q", "uv sync", "cargo build --release",
+    # o nome perigoso como argumento, não como programa (falsos positivos da revisão de 2026-12-06)
+    "npm run format", "ruff format .", "dotnet format", "pytest -k del", 'git commit -m "add del button"',
+    "npx prettier --write src", "git log --format=%H",
 ])
 def test_not_destructive(cmd):
     assert not policy.destructive_command(cmd)

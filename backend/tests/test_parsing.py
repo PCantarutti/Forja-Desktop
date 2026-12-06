@@ -77,6 +77,8 @@ def test_think_is_ignored():
     "I'll write the file now.",
     "Let me create calc.py for you.",
     "Agora vou adicionar a função de subtração.",
+    "Li o arquivo. Agora vou corrigir o bug e depois rodo os testes.",
+    "Se quiser outra cor, me diga. Agora vou criar o rodapé.",
 ])
 def test_promise_detected(text):
     assert detect_promise(text)
@@ -88,6 +90,10 @@ def test_promise_detected(text):
     "Python é uma linguagem de programação.",
     "<think>vou criar o arquivo</think>Feito.",
     "```python\n# vou criar isso depois\n```\nEsse é o código.",
+    # ofertas, perguntas e planos para outra hora (falsos positivos achados na revisão de 2026-12-06)
+    "Pronto. Se quiser, vou adicionar testes depois.",
+    "Terminei a tela. Se sim, vou criar o arquivo. Posso seguir?",
+    "Feito. Na próxima sessão vamos implementar o login.",
 ])
 def test_promise_not_detected(text):
     assert not detect_promise(text)

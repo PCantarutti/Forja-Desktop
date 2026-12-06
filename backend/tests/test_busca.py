@@ -5,7 +5,7 @@ import time
 import pytest
 
 from app import busca, tools  # noqa: F401  (busca registra glob/grep)
-from app.tools import LIDOS, ToolError, run_tool, spill
+from app.tools import LIDOS, ToolError, esquecer_lidos, lidos_da_conversa, run_tool, spill
 
 
 @pytest.fixture
@@ -66,6 +66,44 @@ def test_arquivo_que_mudou_depois_da_leitura_pede_releitura(ws):
         os.utime(alvo, ns=(time.time_ns(), time.time_ns() + 10**9))
         with pytest.raises(ToolError, match="mudou depois"):
             run_tool("edit_file", {"path": "src/a.py", "old_str": "b + a", "new_str": "a + b"}, ws)
+    finally:
+        LIDOS.reset(tok)
+
+
+def test_edit_de_varias_linhas_em_arquivo_crlf(ws):
+    """Git no Windows (autocrlf): o read_file mostra sem \r e o modelo manda \n; o arquivo continua CRLF."""
+    alvo = ws / "crlf.js"
+    alvo.write_bytes(b"function a() {\r\n  return 1;\r\n}\r\n")
+    run_tool("edit_file", {"path": "crlf.js", "old_str": "function a() {\n  return 1;",
+                           "new_str": "function a() {\n  return 2;"}, ws)
+    assert alvo.read_bytes() == b"function a() {\r\n  return 2;\r\n}\r\n"
+
+
+def test_leitura_vale_no_turno_seguinte_ate_o_contexto_perder(ws):
+    """Conversa 300: a IA escreveu o weapon.js no turno 6 e o edit do turno 8 foi recusado sem motivo."""
+    def turno():
+        return LIDOS.set(lidos_da_conversa("t-lidos"))
+    tok = turno()
+    try:
+        run_tool("write_file", {"path": "arma.js", "content": "balanco = 1.9\n"}, ws)
+    finally:
+        LIDOS.reset(tok)
+    tok = turno()  # outra mensagem do usuário, mesma conversa: o arquivo não mudou
+    try:
+        run_tool("edit_file", {"path": "arma.js", "old_str": "1.9", "new_str": "0.9"}, ws)
+    finally:
+        LIDOS.reset(tok)
+    esquecer_lidos("t-lidos")  # histórico resumido ou retrocedido
+    tok = turno()
+    try:
+        with pytest.raises(ToolError, match="ainda não foi lido"):
+            run_tool("edit_file", {"path": "arma.js", "old_str": "0.9", "new_str": "0.5"}, ws)
+    finally:
+        LIDOS.reset(tok)
+    tok = LIDOS.set(lidos_da_conversa("t-outra"))  # outra conversa não herda a leitura
+    try:
+        with pytest.raises(ToolError, match="ainda não foi lido"):
+            run_tool("edit_file", {"path": "arma.js", "old_str": "0.9", "new_str": "0.5"}, ws)
     finally:
         LIDOS.reset(tok)
 

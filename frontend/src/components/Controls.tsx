@@ -118,7 +118,10 @@ export function ModeEffortMenu(props: {
 }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
-  const modos = props.running ? PERMISSIONS.filter((x) => x.id !== "plan") : PERMISSIONS;
+  // O Plano fica no menu mesmo durante a resposta, desabilitado e com o motivo: sumir fazia parecer que o
+  // modo Agente não tinha Plano (2026-12-06). Entrar nele no meio continua de fora.
+  const modos = PERMISSIONS;
+  const travado = (id: Permission) => !!props.running && id === "plan";
   const esforcos = props.semExtremo ? EFFORTS.filter((e) => e.id !== "extremo") : EFFORTS;
   const effort = props.semExtremo && props.effort === "extremo" ? "maximo" : props.effort;
   const modo = PERMISSIONS.find((p) => p.id === props.permission);
@@ -132,7 +135,7 @@ export function ModeEffortMenu(props: {
       if (e.key === "Escape") setOpen(false);
       const n = Number(e.key);
       // Com as duas colunas o menu fica aberto: dá para acertar modo e esforço de uma vez.
-      if (temModo && n >= 1 && n <= modos.length) props.onPermission!(modos[n - 1].id);
+      if (temModo && n >= 1 && n <= modos.length && !travado(modos[n - 1].id)) props.onPermission!(modos[n - 1].id);
     };
     document.addEventListener("mousedown", close);
     document.addEventListener("keydown", key);
@@ -167,11 +170,14 @@ export function ModeEffortMenu(props: {
               <div className="min-w-0 flex-1">
                 <div className={rotulo}>Modo</div>
                 {modos.map((m, i) => (
-                  <button key={m.id} onClick={() => props.onPermission!(m.id)} className={item(m.id === props.permission)}>
+                  <button key={m.id} disabled={travado(m.id)} onClick={() => props.onPermission!(m.id)}
+                          className={`${item(m.id === props.permission)} disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent`}>
                     <span className={`mt-[5px] size-1.5 shrink-0 rounded-full ${COR_MODO[m.id]}`} />
                     <span className="min-w-0 flex-1">
                       <span className="block text-[13px]">{m.label}</span>
-                      <span className="block text-[11.5px] leading-snug text-faint">{m.hint}</span>
+                      <span className="block text-[11.5px] leading-snug text-faint">
+                        {travado(m.id) ? "Disponível quando a resposta atual terminar" : m.hint}
+                      </span>
                     </span>
                     <span className="mt-0.5 font-mono text-[10.5px] text-faint">{i + 1}</span>
                   </button>
