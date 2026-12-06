@@ -30,6 +30,16 @@ def test_invalid_values_are_rejected(patch):
         settings.update(patch)
 
 
+def test_edicao_ancora_troca_schema_e_prompt():
+    with pytest.raises(settings.SettingsError):
+        settings.update({"edicao": "patch"})
+    settings.update({"edicao": "ancora"})
+    assert config.EDICAO == "ancora" and "start" in get_tool("edit_file").parameters["properties"]
+    assert "LINHA:HASH" in agent.system_prompt("native")
+    settings.reset(["edicao"])
+    assert config.EDICAO == "texto" and "old_str" in get_tool("edit_file").parameters["properties"]
+
+
 def test_custom_instructions_go_to_system_prompt():
     settings.update({"custom_instructions": "Responda sempre em pt-BR e use tabs."})
     assert "use tabs" in agent.system_prompt("native")

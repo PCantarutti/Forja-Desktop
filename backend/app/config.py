@@ -88,6 +88,7 @@ SANDBOX_CPU = 80          # teto de CPU em %, para o PC continuar usável num bu
 # Comandos do agente num container Docker (passo 3): desligado | autonomo (Automático, Ignorar permissões,
 # Maestro) | sempre. Desligado por padrão: o Docker Desktop consome RAM que um PC com IA local pode não ter.
 SANDBOX_ISOLADO = "desligado"
+EDICAO = "texto"  # formato do edit_file: texto (old_str) | ancora (hashline: LINHA:HASH do read_file)
 REVISAO = "avisa"  # E8: revisão de código por critério de aceite (off | avisa | bloqueia)
 AUTONOMO: dict = {}  # E16-C: opções do trabalho autônomo (autonomo.PADRAO preenche o resto)
 # Qual Docker: auto (o Desktop se estiver aberto, senão o Engine dentro do WSL) | desktop | wsl.

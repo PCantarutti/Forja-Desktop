@@ -62,6 +62,7 @@ ENV_DEFAULTS: dict[str, Any] = {
     "sandbox_cpu": config.SANDBOX_CPU,
     "sandbox_isolado": config.SANDBOX_ISOLADO,
     "revisao": config.REVISAO,
+    "edicao": config.EDICAO,
     "autonomo": {},
     "mcp_servidor": config.MCP_SERVIDOR,
     "mcp_permissao": config.MCP_PERMISSAO,
@@ -210,6 +211,8 @@ def apply(values: dict | None = None) -> dict:
     config.SANDBOX_CPU = int(values["sandbox_cpu"])
     config.SANDBOX_ISOLADO = values["sandbox_isolado"]
     config.REVISAO = values["revisao"]
+    from .tools import ativar_edicao
+    ativar_edicao(values["edicao"])
     config.AUTONOMO = dict(values.get("autonomo") or {})
     config.MCP_SERVIDOR = bool(values["mcp_servidor"])
     config.MCP_PERMISSAO = values["mcp_permissao"]
@@ -355,6 +358,10 @@ def validate(patch: dict, current: dict) -> dict:
                 values[key] = autonomo.valida(raw)
             except (ValueError, TypeError) as e:
                 raise SettingsError(str(e))
+        elif key == "edicao":
+            if raw not in ("texto", "ancora"):
+                raise SettingsError("edicao deve ser texto ou ancora.")
+            values[key] = raw
         elif key == "revisao":
             from .critico import MODOS as MODOS_REVISAO
             if raw not in MODOS_REVISAO:

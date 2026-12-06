@@ -82,6 +82,20 @@ def test_edit_batch_is_all_or_nothing(ws):
     assert "return b + a" in depois and "def  " in depois
 
 
+def test_edit_avisa_erro_de_sintaxe_novo(ws):
+    out = run_tool("edit_file", {"path": "calc.py", "old_str": "    return a + b", "new_str": "  return (a + b"}, ws)
+    assert "erro de sintaxe na linha" in out and ">" in out
+    assert "(a + b" in (ws / "calc.py").read_text(encoding="utf-8")  # escrito mesmo assim
+    # já quebrado antes: a próxima edição não repete o aviso
+    out = run_tool("edit_file", {"path": "calc.py", "old_str": "def soma", "new_str": "def somar"}, ws)
+    assert "ATENÇÃO" not in out
+    # TS pelo tree-sitter, JSON pelo json, e arquivo bom sem aviso
+    out = run_tool("write_file", {"path": "a.ts", "content": "function f() {\n  return 1;\n"}, ws)
+    assert "erro de sintaxe" in out
+    assert "ATENÇÃO" in run_tool("write_file", {"path": "c.json", "content": '{"a": 1,}'}, ws)
+    assert "ATENÇÃO" not in run_tool("write_file", {"path": "b.ts", "content": "export const x = 1;\n"}, ws)
+
+
 def test_edit_preview_is_diff(ws):
     pv = edit_preview(ws, {"path": "calc.py", "old_str": "a + b", "new_str": "b + a"})
     assert pv["kind"] == "diff" and "-    return a + b" in pv["text"] and "+    return b + a" in pv["text"]
@@ -115,3 +129,47 @@ def test_list_dir(ws):
 def test_missing_arg_is_tool_error(ws):
     with pytest.raises(ToolError, match="Argumentos inválidos"):
         run_tool("write_file", {"path": "a.txt"}, ws)
+
+
+@pytest.fixture
+def ancora_on():
+    from app import config
+    from app.tools import ativar_edicao
+    ativar_edicao("ancora")
+    yield
+    ativar_edicao("texto")
+    assert config.EDICAO == "texto"
+
+
+def _ancoras(ws, nome):
+    return {int(l.split(":")[0]): l.split("|")[0] for l in run_tool("read_file", {"path": nome}, ws).splitlines()
+            if ":" in l.split("|")[0]}
+
+
+def test_ancora_troca_insere_apaga_e_recusa_velha(ws, ancora_on):
+    (ws / "m.py").write_text("a = 1\nb = 2\nc = 3\nd = 4\n", encoding="utf-8")
+    an = _ancoras(ws, "m.py")
+    out = run_tool("edit_file", {"path": "m.py", "edits": [
+        {"start": an[2], "end": an[3], "new_str": "b = 20\nbb = 21\nc = 30"},
+        {"after": an[4], "new_str": "e = 5"},
+        {"start": an[1], "new_str": ""}]}, ws)
+    assert (ws / "m.py").read_text(encoding="utf-8") == "b = 20\nbb = 21\nc = 30\nd = 4\ne = 5\n"
+    assert "âncoras novas" in out
+    # âncora da leitura antiga: a linha 1 agora é outra -> recusa, com o trecho atual
+    with pytest.raises(ToolError, match="não é mais a que você leu"):
+        run_tool("edit_file", {"path": "m.py", "start": an[1], "new_str": "x"}, ws)
+    with pytest.raises(ToolError, match="sobrepõe"):
+        an = _ancoras(ws, "m.py")
+        run_tool("edit_file", {"path": "m.py", "edits": [{"start": an[1], "end": an[3], "new_str": "x"},
+                                                         {"start": an[2], "new_str": "y"}]}, ws)
+
+
+def test_ancora_preserva_crlf_e_old_str_segue_valendo(ws, ancora_on):
+    (ws / "w.txt").write_bytes(b"um\r\ndois\r\ntres\r\n")
+    an = _ancoras(ws, "w.txt")
+    run_tool("edit_file", {"path": "w.txt", "start": an[2], "new_str": "DOIS"}, ws)
+    assert (ws / "w.txt").read_bytes() == b"um\r\nDOIS\r\ntres\r\n"
+    run_tool("edit_file", {"path": "w.txt", "old_str": "tres", "new_str": "TRES"}, ws)
+    assert (ws / "w.txt").read_bytes() == b"um\r\nDOIS\r\nTRES\r\n"
+    run_tool("edit_file", {"path": "w.txt", "after": "0:00", "new_str": "zero"}, ws)
+    assert (ws / "w.txt").read_bytes().startswith(b"zero\r\num")

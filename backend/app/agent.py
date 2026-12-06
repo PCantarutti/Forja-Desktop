@@ -566,7 +566,7 @@ REVISOR_CONVERSA: set[int] = set()
 
 def contexto_runtime(permission: str, plan: str | None, maestro_mode: bool, names: list[str]) -> str:
     """O que muda durante a conversa, numa mensagem só (DeepSeek Harness: runtime-context snapshot)."""
-    partes = [CONTEXTO_PREFIXO + " Substitui os contextos anteriores.",
+    partes = [CONTEXTO_PREFIXO + " Substitui os contextos anteriores.", linha_da_pasta(),
               f"- Modo de permissão: {MODE_LABEL.get(permission, permission)}."]
     if permission == "plan":
         partes += regras_plano(names)
@@ -630,8 +630,10 @@ def prompt_base(via: str, caps: set[str] | None = None, exclude: set[str] | None
              "paralelo. Uma por vez só desperdiça rodada."]
     if "edit_file" in names or "write_file" in names:
         rules.append("- Leia o arquivo antes de editar (a ferramenta recusa arquivo não lido ou que mudou depois da "
-                     "leitura). Use edit_file para mudanças pontuais (old_str exato e único, sem números de linha) "
-                     "e write_file para arquivos novos ou reescritas completas.")
+                     "leitura). Use edit_file para mudanças pontuais "
+                     + ("(âncoras LINHA:HASH do read_file em start/end; new_str sem âncoras) "
+                        if config.EDICAO == "ancora" else "(old_str exato e único, sem números de linha) ")
+                     + "e write_file para arquivos novos ou reescritas completas.")
         rules.append("- Pediram programa, script ou código? Crie os arquivos na pasta da conversa com write_file "
                      "(e rode, se der). Não entregue o código só como texto na resposta.")
     if "read_file" in names:
@@ -838,15 +840,21 @@ def prompt_base(via: str, caps: set[str] | None = None, exclude: set[str] | None
     return _instrucoes(_com_schemas(prompt, via, tools))
 
 
+def linha_da_pasta() -> str:
+    """A pasta da conversa vai no contexto de execução, NÃO no system prompt: cada conversa tem a sua, e no
+    começo do prompt ela invalidava o cache do llama.cpp dali em diante — regras e os ~13k tokens de schemas
+    reprocessados a cada conversa nova (Qwen4, 2026-12-06: ~63 s dos 85 s de uma tarefa curta)."""
+    return f"- Pasta da conversa: {workspace.to_host(workspace.root())}, na máquina do usuário. Use caminhos relativos a ela."
+
+
 def environment_block(names: list[str]) -> list[str]:
-    """Onde o modelo está e onde os comandos rodam. O harness diz; o modelo não precisa adivinhar."""
-    root = workspace.root()
+    """Onde os comandos rodam. O harness diz; o modelo não precisa adivinhar. Igual em toda conversa da máquina
+    (a pasta fica em linha_da_pasta, no contexto de execução)."""
     info = native.info()
     shell_names = " e ".join(n for n in ("run_command", "serve_start") if n in names)
-    lines = ["Ambiente:",
-             f"- Pasta da conversa: {workspace.to_host(root)}, na máquina do usuário. Use caminhos relativos a ela."]
     if not shell_names:
-        return lines
+        return []
+    lines = ["Ambiente:"]
     vers = ", ".join(f"{k} {v}" for k, v in (info.get("versions") or {}).items() if v)
     lines.append(f"- Sistema: {native.describe(info)}. {shell_names} executa aí, na pasta da conversa, com o shell "
                  f"{info.get('shell')}." + (f" Instalado: {vers}." if vers else ""))

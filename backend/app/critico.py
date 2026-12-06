@@ -20,10 +20,14 @@ MAX_DIFF = 24_000
 
 PROMPT = (
     "Você confere se o diff abaixo atende a CADA critério de aceite da tarefa. Não julgue estilo nem sugira "
-    "melhorias: só se o critério está cumprido pelo código. Responda com UM objeto JSON e nada mais:\n"
-    '{"criterios":[{"n":1,"atendido":true,"evidencia":"arquivo.py:12 — por quê"}, ...]}\n'
+    "melhorias: só se o critério está cumprido pelo código. Depois aponte as SOBRAS: trechos do diff que nenhum "
+    "critério nem o objetivo pedem — arquivo mexido fora do escopo, refatoração ou formatação não pedida, "
+    "código antigo mantido atrás de um if/fallback/flag em vez de trocado, teste ou documentação que ninguém "
+    "pediu. Na dúvida, não é sobra. Responda com UM objeto JSON e nada mais:\n"
+    '{"criterios":[{"n":1,"atendido":true,"evidencia":"arquivo.py:12 — por quê"}, ...],'
+    ' "sobras":[{"onde":"arquivo.py:40-52","motivo":"por que não foi pedido"}]}\n'
     "Um item por critério, na ordem dada. 'atendido' false quando o diff não mostra o critério cumprido; a "
-    "evidência diz onde (arquivo:linha) ou o que falta.")
+    "evidência diz onde (arquivo:linha) ou o que falta. Sem sobras: \"sobras\":[].")
 
 
 def modo(root: Path | None = None) -> str:
@@ -62,13 +66,27 @@ def interpreta(texto: str, criterios: list[str]) -> list[dict]:
     return out
 
 
+def sobras(texto: str) -> list[dict]:
+    """Over-editing: trechos do diff que nada pediu. Resposta ilegível = nenhuma (nunca reprova às cegas)."""
+    itens = (_json(texto) or {}).get("sobras")
+    return [{"onde": str(i.get("onde") or "")[:120], "motivo": str(i.get("motivo") or "")[:300]}
+            for i in (itens if isinstance(itens, list) else []) if isinstance(i, dict) and i.get("onde")][:8]
+
+
 def falhas(itens: list[dict]) -> list[dict]:
     return [i for i in itens if i["atendido"] is False]
 
 
-def para_o_worker(itens: list[dict]) -> str:
-    return ("A revisão de código apontou critérios de aceite NÃO atendidos. Corrija só isto e rode o verify:\n"
-            + "\n".join(f"- {i['criterio']} — {i['evidencia'] or 'sem evidência no diff'}" for i in falhas(itens)))
+def para_o_worker(itens: list[dict], extras: list[dict] | None = None) -> str:
+    partes = []
+    if falhas(itens):
+        partes.append("A revisão de código apontou critérios de aceite NÃO atendidos. Corrija só isto:\n"
+                      + "\n".join(f"- {i['criterio']} — {i['evidencia'] or 'sem evidência no diff'}" for i in falhas(itens)))
+    if extras:
+        partes.append("A revisão apontou mudanças que a tarefa NÃO pediu. Desfaça só estas (volte ao código original "
+                      "nesses trechos), sem mexer no que foi pedido:\n"
+                      + "\n".join(f"- {s['onde']} — {s['motivo']}" for s in extras))
+    return "\n\n".join(partes) + "\n\nDepois rode o verify."
 
 
 async def revisar(root: Path, contrato: dict, paths: set[str], pedido: dict | None) -> dict:
@@ -96,4 +114,4 @@ async def revisar(root: Path, contrato: dict, paths: set[str], pedido: dict | No
                 texto += val
     except llm.LLMError as e:
         return {"modelo": spec["model"], "criterios": [], "motivo": f"revisão indisponível: {e}"}
-    return {"modelo": spec["model"], "criterios": interpreta(texto, criterios), "motivo": ""}
+    return {"modelo": spec["model"], "criterios": interpreta(texto, criterios), "sobras": sobras(texto), "motivo": ""}

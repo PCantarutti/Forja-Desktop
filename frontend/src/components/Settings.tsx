@@ -57,6 +57,7 @@ export type AppSettings = {
   max_workers: number;
   model_lifecycle: string;
   revisao?: "off" | "avisa" | "bloqueia";
+  edicao?: "texto" | "ancora";
   autonomo?: { recuperacao?: boolean; horas?: number; passos?: number; ask_user?: "anota" | "recomendada"; notificar_nivel?: number };
   maestro_model: { provider: string; model: string };
   maestro_browser: boolean;
@@ -347,6 +348,13 @@ export default function Settings(props: {
                 </Field>
                 <Field label="Máximo de iterações por mensagem" hint="Quantos passos o agente pode dar antes de parar sozinho. No trabalho autônomo vira checkpoint: com progresso recente, segue.">
                   <Num value={s.max_iterations} onChange={(v) => set("max_iterations", v)} />
+                </Field>
+                <Field label="Formato de edição de arquivos"
+                       hint="Texto: o agente copia o trecho antigo exato (old_str) para trocar. Âncoras: o read_file mostra cada linha com um código curto (12:a3) e o agente troca intervalos por esses códigos, sem copiar texto; linha que mudou desde a leitura é recusada antes de estragar o arquivo. Ajuda modelo pequeno que erra a cópia; alguns modelos se dão pior com âncoras.">
+                  <select className={input} value={s.edicao ?? "texto"} onChange={(e) => set("edicao", e.target.value as AppSettings["edicao"])}>
+                    <option value="texto">Texto (padrão)</option>
+                    <option value="ancora">Âncoras (hashline)</option>
+                  </select>
                 </Field>
                 <Autonomo v={s.autonomo ?? {}} onChange={(v) => set("autonomo", v)} />
                 <Field label="Compactar contexto em" hint="Fração da janela (0.3 a 0.95) que dispara o resumo automático.">
@@ -1478,7 +1486,7 @@ function MaestroTab({ s, set }: { s: AppSettings; set: <K extends keyof AppSetti
         {paralelo && <AvisoWorkers n={s.max_workers} />}
       </Field>
       <Field label="Revisão de código"
-             hint="Depois de o teste da tarefa passar, o modelo da Maestro confere cada critério de aceite contra o diff, antes do commit. Avisa: aponta o que não foi atendido e a Maestro decide. Bloqueia: devolve ao Worker uma vez e, persistindo, a tentativa falha. O FORJA.md do projeto pode mudar com a linha 'revisao: bloqueia'.">
+             hint="Depois de o teste da tarefa passar, o modelo da Maestro confere cada critério de aceite contra o diff, antes do commit, e aponta o que o diff mudou sem ninguém pedir (over-editing). Avisa: aponta o que não foi atendido e a Maestro decide. Bloqueia: devolve ao Worker uma vez e, persistindo, a tentativa falha. O FORJA.md do projeto pode mudar com a linha 'revisao: bloqueia'.">
         <select className={input} value={s.revisao ?? "avisa"} onChange={(e) => set("revisao", e.target.value as AppSettings["revisao"])}>
           <option value="off">Desligada</option>
           <option value="avisa">Avisa (padrão)</option>

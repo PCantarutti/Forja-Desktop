@@ -22,9 +22,11 @@ def _revisor(monkeypatch, respostas):
     async def fala(provider, model, messages, tools, num_ctx, effort=None, **kw):
         if tools is None and "critério" in messages[0]["content"]:
             at = fila.pop(0)
+            at, sob = at if isinstance(at, tuple) else (at, [])
             import json
             yield "content", json.dumps({"criterios": [{"n": i + 1, "atendido": a, "evidencia": "a.py:1"}
-                                                       for i, a in enumerate(at)]})
+                                                       for i, a in enumerate(at)],
+                                         "sobras": [{"onde": o, "motivo": "não pedido"} for o in sob]})
             yield "done", {}
             return
         async for x in real(provider, model, messages, tools, num_ctx, effort, **kw):
@@ -83,3 +85,21 @@ def test_off_nem_chama_o_revisor(conv, pasta, monkeypatch):
     _revisor(monkeypatch, [])   # fila vazia: se chamasse, quebraria
     out = _despacha(conv, pasta, "TASK-001", [True])
     assert out["meta"]["task_result"]["status"] == "completed" and "criteria" not in out["meta"]["task_result"]
+
+
+def test_sobras_resposta_ruim_vira_nenhuma():
+    assert critico.sobras("nada") == [] and critico.sobras('{"sobras": "x"}') == []
+    assert critico.sobras('{"sobras": [{"onde": "a.py:3", "motivo": "m"}, {"motivo": "sem onde"}]}') == [
+        {"onde": "a.py:3", "motivo": "m"}]
+
+
+def test_bloqueia_sobra_volta_ao_worker_e_persistindo_so_avisa(conv, pasta, monkeypatch):
+    monkeypatch.setattr(config, "REVISAO", "bloqueia")
+    _tarefa(conv)
+    vistos = _worker(monkeypatch, [("a.py", "x"), None, ("a.py", "y"), None])
+    _revisor(monkeypatch, [([True, True], ["b.py:1-9"]), ([True, True], ["b.py:1-9"])])
+    out = _despacha(conv, pasta, "TASK-001", [True, True])
+    r = out["meta"]["task_result"]
+    assert any("NÃO pediu" in (m.get("content") or "") and "b.py:1-9" in (m.get("content") or "")
+               for conversa in vistos for m in conversa)
+    assert r["status"] == "completed" and r["overedit"] and "over-editing" in out["text"]

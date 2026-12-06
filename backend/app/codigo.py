@@ -197,6 +197,38 @@ def _erro_sintaxe_ts(arvore) -> int | None:
     return arvore.root_node.start_point[0] + 1
 
 
+def erro_sintaxe(nome: str, texto: str) -> tuple[int, str] | None:
+    """(linha, mensagem) do primeiro erro de sintaxe do texto, ou None (sem erro ou linguagem sem parser).
+
+    É o diagnóstico que o edit_file devolve na hora: modelo pequeno quebra indentação e chave numa edição e só
+    descobre no verify, várias voltas depois. Python pelo compile() da stdlib (não executa nada), JS/TS pelo
+    tree-sitter, JSON pelo json. ponytail: só sintaxe; tipos e nomes indefinidos ficam com um language server
+    (lsp.py), que na máquina típica não existe.
+    """
+    ext = Path(nome).suffix.lower()
+    if ext == ".json":
+        try:
+            json.loads(texto)
+        except ValueError as e:
+            return getattr(e, "lineno", 1), str(e).split(":")[0]
+        return None
+    lingua = LINGUAS.get(ext)
+    if lingua == "python":
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                compile(texto, nome, "exec", dont_inherit=True)
+        except SyntaxError as e:
+            return e.lineno or 1, e.msg
+        except ValueError as e:  # byte nulo no fonte
+            return 1, str(e)
+        return None
+    if lingua and (par := _ts_parser(lingua)):
+        linha = _erro_sintaxe_ts(par[0].parse(texto.encode("utf-8")))
+        return (linha, "erro de sintaxe") if linha else None
+    return None
+
+
 def simbolos(p: Path) -> tuple[list[dict], str]:
     """(símbolos, aviso) de um arquivo. Erro de sintaxe não é falha: vem o que der, com aviso."""
     lingua = _lingua(p)

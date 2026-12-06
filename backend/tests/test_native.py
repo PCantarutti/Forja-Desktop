@@ -85,7 +85,23 @@ def test_environment_block_describes_the_machine(monkeypatch, tmp_path):
     assert "Windows 11 (powershell)" in text and "node v22.1.0" in text
     assert "no PATH na última sondagem: git" in text and "Não desista" in text and "http://localhost:PORTA" in text
     assert "';'" in text  # dica de sintaxe do PowerShell
-    assert len(short) == 2  # sem ferramentas de shell, só a pasta
+    assert short == []  # sem ferramentas de shell, nada (a pasta vai no contexto de execução)
+
+
+def test_pasta_fica_fora_do_system_prompt_para_o_cache_valer_entre_conversas(tmp_path):
+    """No começo do system prompt, a pasta invalidava o cache do llama.cpp a cada conversa nova (~13k tokens)."""
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    bases, ctxs = [], []
+    for nome in ("a", "b"):
+        token = workspace.CURRENT.set(tmp_path / nome)
+        try:
+            bases.append(agent.prompt_base("native"))
+            ctxs.append(agent.contexto_runtime("auto", None, False, ["read_file"]))
+        finally:
+            workspace.CURRENT.reset(token)
+    assert bases[0] == bases[1] and str(tmp_path) not in bases[0]
+    assert "Pasta da conversa" in ctxs[0] and ctxs[0] != ctxs[1]
 
 
 # ------------------------------------------------ abrir e revelar (bugs vistos em uso)

@@ -116,6 +116,7 @@ CONTROLADAS = {
     "-mm", "--swa-full", "--ctx-checkpoints", "--n-cpu-moe", "-ncmoe", "-fit", "--fit", "--device", "-dev",
     "--override-kv", "--reasoning-budget", "--spec-type", "--spec-draft-n-max", "--spec-draft-model", "-md",
     "--model-draft", "--spec-draft-ngl", "-ngld", "--gpu-layers-draft", "--n-gpu-layers-draft", "--log-file",
+    "--spec-draft-type-k", "-ctkd", "--cache-type-k-draft", "--spec-draft-type-v", "-ctvd", "--cache-type-v-draft",
     "-hf", "-hfr", "--hf-repo", "-hff", "--hf-file", "-hft", "--hf-token", "-mu", "--model-url", "-dr",
     "--docker-repo", "--offline",
 }
@@ -1806,6 +1807,12 @@ def argv(exe: Path, path: str, p: dict, known: frozenset[str] = frozenset()) -> 
         n = int(p.get("spec_draft_n_max") or 0) or (2 if p["spec_type"] == "draft-mtp" else 0)
         if n > 0 and ok("--spec-draft-n-max"):
             a += ["--spec-draft-n-max", str(n)]
+        # O rascunho tem KV próprio e, sem isto, fica em f16 mesmo com o principal quantizado: no Qwen4-35B-A3B
+        # (B580, 2026-12-06) o MTP caía de 26,5 para 11 tok/s com 8k de contexto; com o KV do rascunho igual ao
+        # do principal (q8_0), 32,7 tok/s.
+        for key, flag in (("cache_type_k", "--spec-draft-type-k"), ("cache_type_v", "--spec-draft-type-v")):
+            if p.get(key) and p[key] != "f16" and p.get("flash_attn") and ok(flag):
+                a += [flag, str(p[key])]
         if p.get("spec_draft_model") and ok("--spec-draft-model"):
             a += ["--spec-draft-model", str(p["spec_draft_model"])]
             if int(p.get("spec_draft_ngl", -1)) >= 0 and ok("--spec-draft-ngl"):

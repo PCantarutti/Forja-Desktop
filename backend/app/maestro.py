@@ -519,18 +519,21 @@ async def _run_uma(conv_id: int, call: dict, req, run_obj, out: dict,
                     {"provider": req.provider, "model": req.model})
                 preferencias.do_revisor(root, rev["criterios"], contrato.get("relevant_files") or [], task.code)
                 resultado["criteria"], resultado["criteria_model"] = rev["criterios"], rev["modelo"]
+                resultado["overedit"] = rev.get("sobras") or []  # trechos que nada pediu (over-editing)
                 if rev["motivo"]:
                     resultado["criteria_note"] = rev["motivo"]
-                if not critico.falhas(rev["criterios"]) or modo_rev != "bloqueia" or run_obj.cancel.is_set():
+                if (not (critico.falhas(rev["criterios"]) or resultado["overedit"]) or modo_rev != "bloqueia"
+                        or run_obj.cancel.is_set()):
                     break
                 if volta:
-                    resultado["status"], resultado["criteria_blocked"] = "failed", True
+                    if critico.falhas(rev["criterios"]):  # sobra que persiste fica no aviso, não reprova
+                        resultado["status"], resultado["criteria_blocked"] = "failed", True
                     break
                 for st in ("queued", "implementing"):
                     taskdb.set_status(task.code, st, conv_id)
                 yield {"type": "task_update", "code": task.code, "status": "implementing", "attempt": attempt_n}
-                volta_call = {**sub_call, "arguments": {**sub_call["arguments"],
-                                                        "task": brief + "\n\n" + critico.para_o_worker(rev["criterios"])}}
+                volta_call = {**sub_call, "arguments": {**sub_call["arguments"], "_sem_reproducao": True,
+                                                        "task": brief + "\n\n" + critico.para_o_worker(rev["criterios"], resultado["overedit"])}}
                 volta_out: dict = {}
                 try:
                     async with _travas(conv_id, [] if wt else arquivos):  # E7: no worktree ninguém divide o arquivo
@@ -748,6 +751,10 @@ def _para_o_maestro(r: dict) -> str:
                   "run_task de novo com 'strategy' focada neles." if r.get("criteria_blocked") else
                   f"\nATENÇÃO, REVISÃO DE CÓDIGO: critério(s) NÃO atendido(s): {lista}. Confira antes de fechar; se "
                   "o revisor estiver certo, redespache com 'strategy'.")
+    if sob := r.get("overedit"):
+        cauda += ("\nREVISÃO DE CÓDIGO, mudanças não pedidas (over-editing): "
+                  + "; ".join(f"{x['onde']} ({x['motivo']})" for x in sob)
+                  + ". Confira se são mesmo desnecessárias antes de fechar.")
     if r.get("rollback"):
         cauda += ("\nOs arquivos desta tentativa foram REVERTIDOS ao estado de antes dela; o diff do que foi "
                   "descartado vai sozinho no briefing da próxima tentativa.")

@@ -11,6 +11,8 @@ import contextvars
 import difflib
 import inspect
 import os
+import re
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -435,7 +437,10 @@ def read_file(root: Path, args: dict) -> str:
         return f"(arquivo vazio: {_rel(root, p)})"
     if start > len(lines):
         raise ToolError(f"start_line {start} passa do fim: o arquivo tem {len(lines)} linhas.")
-    body = "\n".join(f"{i:>5}\t{_linha(lines[i - 1])}" for i in range(start, end + 1))
+    if config.EDICAO == "ancora":
+        body = "\n".join(f"{i}:{ancora(lines[i - 1])}|{_linha(lines[i - 1])}" for i in range(start, end + 1))
+    else:
+        body = "\n".join(f"{i:>5}\t{_linha(lines[i - 1])}" for i in range(start, end + 1))
     if end < len(lines):
         body += f"\n(Mostrando linhas {start}-{end} de {len(lines)}. Use start_line={end + 1} para continuar.)"
     else:
@@ -460,11 +465,13 @@ def write_file(root: Path, args: dict) -> str:
         raise ToolError(f"'{args.get('path')}' é um diretório.")
     _observado(root, p)
     existed = p.exists()
+    old = _read_text(p) if existed else None
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(content, encoding="utf-8", newline="")
     marcar_lido(p)  # quem escreveu sabe o que está lá
     lines = content.count("\n") + (0 if content.endswith("\n") or not content else 1)
-    return f"Arquivo {'sobrescrito' if existed else 'criado'}: {_rel(root, p)} ({lines} linhas)"
+    return (f"Arquivo {'sobrescrito' if existed else 'criado'}: {_rel(root, p)} ({lines} linhas)"
+            + diagnostico(p, old, content))
 
 
 def write_preview(root: Path, args: dict) -> dict:
@@ -485,7 +492,8 @@ def _edits(args: dict) -> list[dict]:
     if isinstance(raw, list) and raw:
         return [e for e in raw if isinstance(e, dict)]
     return [{"old_str": args.get("old_str"), "new_str": args.get("new_str"),
-             "replace_all": args.get("replace_all")}]
+             "replace_all": args.get("replace_all"),
+             **{k: args[k] for k in ("start", "end", "after") if args.get(k) is not None}}]
 
 
 def _one_edit(text: str, edit: dict, onde: str) -> tuple[str, int]:
@@ -505,12 +513,89 @@ def _one_edit(text: str, edit: dict, onde: str) -> tuple[str, int]:
     return text.replace(old_str, new_str or "", trocas), trocas
 
 
+# ---------------------------------------------------------------- edição por âncora (hashline)
+# Modo "ancora" (Configurações › edicao): o read_file mostra `12:a3|linha` e o edit_file troca intervalos de
+# linhas pelas âncoras, sem o modelo copiar o texto antigo — onde modelo pequeno mais erra. O hash de 2
+# hexas confere que a linha ainda é a que ele leu: arquivo mudado é recusado antes de estragar.
+# O old_str continua aceito nos dois modos.
+
+ANCORA_RE = re.compile(r"^\s*(\d+)\s*:\s*([0-9a-fA-F]{2})\s*(?:\|.*)?$", re.S)
+
+
+def ancora(linha: str) -> str:
+    return f"{zlib.crc32(linha.rstrip().encode('utf-8')) & 0xFF:02x}"
+
+
+def _ancorado(lines: list[str], ini: int, fim: int) -> str:
+    """Linhas ini..fim (1-based, inclusive) no formato do read_file âncora."""
+    ini, fim = max(ini, 1), min(fim, len(lines))
+    return "\n".join(f"{i}:{ancora(lines[i - 1])}|{_linha(lines[i - 1])}" for i in range(ini, fim + 1))
+
+
+def _linha_da_ancora(lines: list[str], valor, campo: str, onde: str) -> int:
+    m = ANCORA_RE.match(str(valor or ""))
+    if not m:
+        raise ToolError(f"{onde}{campo} deve ser uma âncora do read_file, no formato LINHA:HASH (ex.: 12:a3); "
+                        f"veio {valor!r}.")
+    n, h = int(m.group(1)), m.group(2).lower()
+    if not 1 <= n <= len(lines):
+        raise ToolError(f"{onde}{campo} {n}:{h} fora do arquivo, que tem {len(lines)} linhas.")
+    if ancora(lines[n - 1]) != h:
+        raise ToolError(f"{onde}a linha {n} não é mais a que você leu ({campo} {n}:{h}). O arquivo mudou; o "
+                        f"trecho atual em volta dela é:\n{_ancorado(lines, n - 3, n + 3)}\nUse as âncoras novas.")
+    return n
+
+
+def _edita_ancoras(texto: str, edits: list[dict]) -> tuple[str, int, tuple[int, int]]:
+    """Aplica edições por âncora (todas referem o arquivo ANTES da chamada), de baixo para cima.
+
+    Cada edição: {start, end, new_str} troca as linhas start..end (end omitido = só start; new_str vazio
+    apaga); {after, new_str} insere depois da linha (after "0:00" = no começo). Devolve o texto, o número de
+    edições e o intervalo (1-based) da região editada no texto novo, para o retorno mostrar âncoras novas.
+    """
+    nl = "\r\n" if "\r\n" in texto else "\n"
+    lines = texto.splitlines()
+    final_nl = texto.endswith(("\n", "\r"))
+    faixas = []
+    for i, e in enumerate(edits, 1):
+        onde = f"Edição {i}: " if len(edits) > 1 else ""
+        novas = str(e.get("new_str") or "").replace("\r\n", "\n").split("\n") if e.get("new_str") else []
+        if e.get("after") is not None and e.get("start") is None:
+            a = str(e["after"]).strip()
+            n = 0 if re.match(r"^0(\s*:.*)?$", a) else _linha_da_ancora(lines, a, "after", onde)
+            faixas.append((n + 1, n, novas, onde))  # intervalo vazio depois de n
+            continue
+        ini = _linha_da_ancora(lines, e.get("start"), "start", onde)
+        fim = _linha_da_ancora(lines, e["end"], "end", onde) if e.get("end") else ini
+        if fim < ini:
+            raise ToolError(f"{onde}end ({fim}) vem antes de start ({ini}).")
+        faixas.append((ini, fim, novas, onde))
+    faixas.sort(key=lambda f: (f[0], f[1]))
+    for (a_ini, a_fim, _, _), (b_ini, _, _, onde) in zip(faixas, faixas[1:]):
+        if b_ini <= a_fim:
+            raise ToolError(f"{onde}o intervalo se sobrepõe a outra edição da mesma chamada. Junte as duas numa só.")
+    delta, regiao = 0, None
+    for ini, fim, novas, _ in faixas:  # de cima para baixo, corrigindo o deslocamento
+        a, b = ini - 1 + delta, fim + delta
+        lines[a:b] = novas
+        delta += len(novas) - (fim - ini + 1)
+        r = (a + 1, a + max(len(novas), 1))
+        regiao = r if regiao is None else (min(regiao[0], r[0]), max(regiao[1], r[1]))
+    novo = nl.join(lines) + (nl if final_nl and lines else "")
+    return novo, len(faixas), regiao or (1, 1)
+
+
 def _apply_edit(root: Path, args: dict) -> tuple[Path, str, str, int]:
     """Aplica as edições em sequência, tudo ou nada: se uma não bater, nada é escrito."""
     p = resolve_path(root, args.get("path"))
     _observado(root, p)
     edits = _edits(args)
     old = novo = _read_text(p)
+    if any(isinstance(e, dict) and (e.get("start") is not None or e.get("after") is not None) for e in edits):
+        if any(e.get("old_str") for e in edits):
+            raise ToolError("Use âncoras (start/end/after) ou old_str numa chamada, não os dois.")
+        novo, n, _ = _edita_ancoras(old, edits)
+        return p, old, novo, n
     if "\r\n" in old:
         # O read_file mostra as linhas sem o \r: o modelo manda \n e, num arquivo CRLF (Git no Windows), todo
         # old_str de 2+ linhas dava "não encontrado". O trecho segue o fim de linha do arquivo.
@@ -525,14 +610,49 @@ def _apply_edit(root: Path, args: dict) -> tuple[Path, str, str, int]:
     return p, old, novo, trocas
 
 
+def diagnostico(p: Path, old: str | None, new: str) -> str:
+    """Aviso de erro de sintaxe que ESTA escrita criou (o que já existia antes não vira ruído), com o trecho.
+
+    O arquivo fica escrito mesmo assim: uma mudança em duas chamadas passa por um estado quebrado de propósito.
+    """
+    from .codigo import erro_sintaxe  # codigo importa tools
+    try:
+        depois = erro_sintaxe(p.name, new)
+        if not depois or (old is not None and erro_sintaxe(p.name, old)):
+            return ""
+    except Exception:  # diagnóstico nunca derruba a escrita
+        return ""
+    linha, msg = depois
+    linhas = new.splitlines()
+    ini, fim = max(linha - 3, 0), min(linha + 2, len(linhas))
+    trecho = "\n".join(f"{'>' if i + 1 == linha else ' '}{i + 1:>5}\t{_linha(linhas[i])}" for i in range(ini, fim))
+    return (f"\n\nATENÇÃO: depois desta escrita o arquivo tem erro de sintaxe na linha {linha} ({msg}). "
+            f"Corrija antes de seguir:\n{trecho}")
+
+
 def edit_file(root: Path, args: dict) -> str:
     _nao_gerado(root, resolve_path(root, args.get("path")))
-    p, _, new, trocas = _apply_edit(root, args)
+    p, old, new, trocas = _apply_edit(root, args)
     _check_size(new)
     p.write_text(new, encoding="utf-8", newline="")
     marcar_lido(p)
     detalhe = f" ({trocas} trechos)" if trocas > 1 else ""
-    return f"Arquivo editado: {_rel(root, p)}{detalhe}"
+    return f"Arquivo editado: {_rel(root, p)}{detalhe}" + _regiao_nova(old, new) + diagnostico(p, old, new)
+
+
+def _regiao_nova(old: str, new: str) -> str:
+    """Modo âncora: a região que mudou com as âncoras novas, para a próxima edição não precisar reler."""
+    if config.EDICAO != "ancora":
+        return ""
+    a, b = old.splitlines(), new.splitlines()
+    mudou = [(j1, j2) for tag, _, _, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes()
+             if tag != "equal"]
+    if not mudou or not b:
+        return ""
+    ini, fim = mudou[0][0] + 1 - 1, max(mudou[-1][1], mudou[0][0] + 1) + 1  # uma linha de contexto em volta
+    if fim - ini > 40:
+        return f"\nÂncoras mudaram a partir da linha {ini}: releia o trecho com read_file antes de editar de novo."
+    return "\nTrecho agora (âncoras novas):\n" + _ancorado(b, ini, fim)
 
 
 def edit_preview(root: Path, args: dict) -> dict:
@@ -588,3 +708,26 @@ register(Tool(
                                    "replace_all": {"type": "boolean"}}, ["old_str", "new_str"])}},
          ["path"]),
     edit_file, mutating=True, preview=edit_preview))
+
+_EDIT_TEXTO = (REGISTRY["edit_file"].description, REGISTRY["edit_file"].parameters)
+_ANCORA_ITEM = {"start": {"type": "string", "description": "Âncora LINHA:HASH da primeira linha a trocar, como o "
+                                                           "read_file mostra (ex.: 12:a3)"},
+                "end": {"type": "string", "description": "Âncora da última linha a trocar (inclusive). Omitida = só start"},
+                "after": {"type": "string", "description": "Em vez de start/end: inserir new_str DEPOIS desta âncora "
+                                                           "(0:00 = no começo do arquivo)"},
+                "new_str": {"type": "string", "description": "Linhas novas, sem âncoras. Vazio apaga o intervalo"}}
+_EDIT_ANCORA = (
+    "Edita um arquivo por âncoras: o read_file mostra cada linha como `LINHA:HASH|texto` e você troca o "
+    "intervalo start..end pelas linhas de new_str (sem copiar o texto antigo). Âncora de linha que mudou desde "
+    "a leitura é recusada com o trecho atual. Várias trocas no mesmo arquivo: `edits`, todas com as âncoras da "
+    "MESMA leitura (sem sobrepor). O resultado mostra o trecho com as âncoras novas para a próxima edição.",
+    _obj({"path": {"type": "string"}, **_ANCORA_ITEM,
+          "edits": {"type": "array", "description": "Várias trocas no mesmo arquivo",
+                    "items": _obj(dict(_ANCORA_ITEM), ["new_str"])}}, ["path"]))
+
+
+def ativar_edicao(modo: str) -> None:
+    """Troca o schema do edit_file conforme Configurações › edicao (texto | ancora)."""
+    config.EDICAO = modo if modo in ("texto", "ancora") else "texto"
+    REGISTRY["edit_file"].description, REGISTRY["edit_file"].parameters = (
+        _EDIT_ANCORA if config.EDICAO == "ancora" else _EDIT_TEXTO)

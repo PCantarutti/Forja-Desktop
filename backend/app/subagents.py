@@ -50,6 +50,19 @@ MAX_SAIDA_VOLTA = 3000   # da saída do verify devolvida a ele
 VERIFY_TIMEOUT = 180      # teto do done_when (o run_command ainda corta em SHELL_TIMEOUT_MAX)
 SUB_BUDGET_MULT = 1.5     # quem resolve a tarefa é ele: pensa mais folgado que o maestro (ver llm._budget)
 WRITE_TOOLS = {"write_file", "edit_file"}
+# Tarefa de correção (reprodução primeiro, ver run): palavra de bug no pedido. ponytail: heurística por
+# palavra; um campo "tipo" no contrato do Maestro, se um dia existir, substitui.
+E_BUG = re.compile(r"\b(bug|corrig|corrij|consert|erro|falh|quebr|fix|regress|crash|exce[çc][ãa]o)", re.I)
+
+
+def reproducao(cmd: str, status: str | None, saida: str) -> str:
+    """O que o Worker lê sobre o done_when rodado antes de qualquer mudança."""
+    if status == "ok":
+        return (f"ATENÇÃO, reprodução: `{cmd}` JÁ PASSA antes de qualquer mudança, então ele não reproduz o "
+                "problema. Antes de corrigir, escreva ou ajuste um teste que FALHE pelo motivo do bug, rode e "
+                "confirme que falha; só então corrija o código e faça o teste passar.")
+    return (f"Reprodução: `{cmd}` FALHA agora, antes de qualquer mudança (bom: reproduz o problema). Saída:\n"
+            f"{compact.podar(saida)[-1500:]}\nCorrija a causa; não altere o teste para ele passar.")
 # Ferramentas de um Worker que recebe Implementation Contract (maestro.run_task). O resto sai.
 #
 # Não é preferência de estilo, é orçamento de contexto: os schemas de TODAS as ferramentas custam
@@ -575,6 +588,20 @@ async def _run(conv_id: int, call: dict, req, run_obj, out: dict,
     t0 = time.monotonic()
     final = ""
     yield estado(f"{nome_do_nivel(used_level)} · {model}: começando… ({rota.caminho}: {rota.motivo})")
+    if (done_when and not retomar and not args.get("_sem_reproducao") and E_BUG.search(task)
+            and not run_obj.cancel.is_set()
+            and (structured or run_obj.permission in ("auto", "bypass"))
+            and any(t.name == "run_command" for t in tools)):
+        # Reprodução primeiro: entre os sinais de contexto, o teste que reproduz o bug é o que mais pesa
+        # (SWE-bench). Rodar o done_when ANTES diz se ele reproduz; a saída da falha vira contexto do Worker.
+        yield estado(f"reproduzindo: {done_when}")
+        rep: dict = {}
+        rcall = {"id": "rep_" + uuid.uuid4().hex[:12], "name": "run_command",
+                 "arguments": {"command": done_when, "timeout": VERIFY_TIMEOUT}}
+        async for ev in run_call(conv_id, rcall, req, run_obj, caps, rep, parent=pid):
+            yield ev
+        info["reproducao"] = rep.get("status")
+        messages[1]["content"] += "\n\n" + reproducao(done_when, rep.get("status"), rep.get("text") or "")
 
     # Worker de contrato vira uma conversa como a do chat: mensagens no mesmo formato, transmitidas
     # ao vivo (a coluna Worker do cockpit desenha com os componentes do chat) e gravadas a cada

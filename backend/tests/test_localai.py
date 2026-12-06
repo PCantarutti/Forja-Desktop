@@ -1240,6 +1240,16 @@ def test_mtp_automatico_vai_com_2_tokens_por_rascunho():
     assert "--spec-draft-n-max" not in localai.argv(Path("llama-server.exe"), "m.gguf", {**p, "spec_type": "ngram-mod"})
 
 
+def test_rascunho_herda_o_kv_quantizado_do_principal():
+    """KV do rascunho em f16 derrubava o MTP do Qwen4 de 26,5 para 11 tok/s com 8k de contexto (2026-12-06)."""
+    p = {**localai.DEFAULT_PARAMS, "spec_type": "draft-mtp", "flash_attn": True,
+         "cache_type_k": "q8_0", "cache_type_v": "q8_0"}
+    a = localai.argv(Path("llama-server.exe"), "m.gguf", p)
+    assert a[a.index("--spec-draft-type-k") + 1] == "q8_0" and a[a.index("--spec-draft-type-v") + 1] == "q8_0"
+    for sem in ({**p, "spec_type": ""}, {**p, "cache_type_k": "f16", "cache_type_v": "f16"}):
+        assert "--spec-draft-type-k" not in localai.argv(Path("llama-server.exe"), "m.gguf", sem)
+
+
 def test_gpu_vulkan_desligada_some_do_driver(isolado, monkeypatch):
     """iGPU como Vulkan0 desligada: além do --device, GGML_VK_VISIBLE_DEVICES esconde ela e o id renumera."""
     gpus = [{"id": "Vulkan0", "enabled": False}, {"id": "Vulkan1", "enabled": True}]
