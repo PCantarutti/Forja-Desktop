@@ -176,7 +176,7 @@ def test_mudar_parametro_do_cache_descarta_o_salvo_daquele_modelo(servidor, monk
     from fastapi.testclient import TestClient
     from app import main
     monkeypatch.setattr(localai, "params", lambda p: {"ctx": 8192, "mlock": False})
-    monkeypatch.setattr(localai, "save_params", lambda p, prm: {"ctx": 8192, **prm})
+    monkeypatch.setattr(localai, "save_params", lambda p, prm, *_: {"ctx": 8192, **prm})
     c = TestClient(main.app)
     c.put("/api/local/params", json={"path": estado["path"], "params": {"mlock": True}})
     assert kvcache.bytes_do_modelo(estado["path"]) == 100          # mlock não mexe no KV

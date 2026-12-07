@@ -1138,7 +1138,7 @@ function Perfis(props: { view: ModelView; form: LlamaParams; onDone: () => void;
         </button>
       </div>
       {busy && <p className="mt-1 text-muted">{busy}</p>}
-      <p className="mt-2 text-faint">Aplicar um perfil troca os parâmetros salvos do modelo; o que ele não fixa volta ao padrão. Vale no próximo carregamento.</p>
+      <p className="mt-2 text-faint">Aplicar um perfil troca os parâmetros salvos do modelo; o que ele não fixa volta ao padrão. Vale no próximo carregamento. O Salvar da aba Parâmetros grava também no perfil em uso.</p>
     </div>
   );
 }

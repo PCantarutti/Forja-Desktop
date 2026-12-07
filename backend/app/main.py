@@ -1010,7 +1010,7 @@ async def local_preset_delete(body: PresetBody):
 async def local_params(body: LoadBody):
     try:
         antes = localai.params(body.path)
-        novo = await asyncio.to_thread(localai.save_params, body.path, body.params)
+        novo = await asyncio.to_thread(localai.save_params, body.path, body.params, None, True)
         if any(antes.get(k) != novo.get(k) for k in kvcache.CAMPOS):
             kvcache.apagar_modelo(body.path)  # E4: o cache salvo com os parâmetros velhos não restaura
         return novo

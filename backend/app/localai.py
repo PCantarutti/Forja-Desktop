@@ -391,14 +391,21 @@ def params(path: str) -> dict:
     return {**defaults_for(path), **overrides(path)}
 
 
-def save_params(path: str, patch: dict, preset: str | None = None) -> dict:
+def save_params(path: str, patch: dict, preset: str | None = None, no_perfil: bool = False) -> dict:
+    """`no_perfil`: o botão Salvar grava também dentro do perfil em uso, que continua ativo. Carregar com
+    mudança não mexe no perfil (é experimento): só deixa de marcá-lo como em uso."""
     d = defaults_for(path)
     antes = overrides(path)
     novo = {**antes, **_clean_params(patch)}
     data = read_config()
     data["models"][str(path)] = {k: v for k, v in novo.items() if v != d[k]}  # padrão não vira override
     ativo = dict(data.get("preset_ativo") or {})
-    if preset:
+    em_uso = ativo.get(str(path))
+    if no_perfil and em_uso and not preset:
+        todos = dict(data.get("presets") or {})
+        todos[str(path)] = {**todos.get(str(path), {}), em_uso: data["models"][str(path)]}
+        data["presets"] = todos
+    elif preset:
         ativo[str(path)] = preset
     elif novo != antes:
         ativo.pop(str(path), None)  # mexeu à mão: já não é o perfil (carregar sem mudar nada mantém o perfil)

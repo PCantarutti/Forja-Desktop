@@ -1353,8 +1353,12 @@ def test_perfis_por_modelo(isolado, monkeypatch):
     localai.save_params(p, {})                 # carregar sem mudar nada (POST /load com params vazio)...
     localai.save_params(p, {"ctx": 98304})     # ...ou com o mesmo valor do perfil: ele continua ativo
     assert localai.presets(p)["ativo"] == "98k"
-    localai.save_params(p, {"ctx": 8192})  # mexeu à mão: perfil deixa de estar ativo
-    assert localai.presets(p)["ativo"] == ""
+    localai.save_params(p, {"ctx": 65536}, no_perfil=True)  # botão Salvar: grava no perfil em uso
+    assert localai.presets(p) == {"ativo": "98k", "lista": {"98k": {"ctx": 65536, "cache_type_k": "q4_0",
+                                                                   "cache_type_v": "q4_0"}}}
+    localai.save_params(p, {"ctx": 8192})  # Carregar com mudança: perfil intacto, deixa de estar ativo
+    assert localai.presets(p) == {"ativo": "", "lista": {"98k": {"ctx": 65536, "cache_type_k": "q4_0",
+                                                                "cache_type_v": "q4_0"}}}
     assert localai.delete_preset(p, "98k")["lista"] == {}
     with pytest.raises(localai.ToolError):
         localai.apply_preset(p, "98k")
