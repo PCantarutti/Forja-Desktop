@@ -157,10 +157,46 @@ def site(porta: int) -> str:
                 raise RuntimeError(corpo.get("erro") or f"Serviço de túnel respondeu HTTP {r.status_code}")
             d["sites"] = corpo["sites"]
             _grava(d)
+            _espera_dns(_url_vaga(d, n).split("://", 1)[1])
         if n is None:
             n = min(criadas, key=lambda v: _uso.get(v, 0))
         _vagas[n], _uso[n] = porta, time.time()
         return _url_vaga(d, n)
+
+
+def _consulta_a(host: str, servidor: str) -> bool:
+    """Pergunta o registro A de `host` direto a `servidor` (UDP 53, sem cache no caminho). True se respondeu."""
+    import struct
+    q = struct.pack(">HHHHHH", 0x4652, 0, 1, 0, 0, 0) + b"".join(
+        bytes([len(p)]) + p.encode() for p in host.split(".")) + b"\0" + struct.pack(">HH", 1, 1)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.settimeout(2)
+        s.sendto(q, (servidor, 53))
+        r = s.recv(1500)
+    return (r[3] & 0xF) == 0 and struct.unpack(">H", r[6:8])[0] > 0   # NOERROR com resposta
+
+
+def _espera_dns(host: str, limite: float = 30) -> None:
+    """Segura a vaga nova até os servidores autoritativos do domínio responderem por ela. Se o celular pergunta
+    antes, o resolvedor dele (ou o da operadora) guarda o "não existe" pelo TTL negativo do domínio (30 min no
+    druve.com.br) e o site fica dando ERR_NAME_NOT_RESOLVED. Pergunta ao autoritativo, nunca a um resolvedor
+    público, que guardaria o "não existe" do mesmo jeito. Sem conseguir conferir (sem rede, UDP bloqueado), segue."""
+    dominio = host.split(".", 1)[1]
+    try:
+        r = httpx.get("https://cloudflare-dns.com/dns-query", params={"name": dominio, "type": "NS"},
+                      headers={"accept": "application/dns-json"}, timeout=10).json()
+        servidores = [socket.gethostbyname(a["data"].rstrip(".")) for a in r.get("Answer", []) if a.get("type") == 2]
+    except (httpx.HTTPError, OSError, ValueError):
+        return
+    fim = time.time() + limite
+    while servidores and time.time() < fim:
+        try:
+            if all(_consulta_a(host, ip) for ip in servidores):
+                time.sleep(2)   # folga: os autoritativos são uma frota anycast, não só os dois IPs consultados
+                return
+        except OSError:
+            pass
+        time.sleep(1.5)
 
 
 _HOST_VAGA = re.compile(r"^[a-z0-9]{12}-s(\d+)\.")

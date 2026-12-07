@@ -39,6 +39,8 @@ def worker(tmp_path, monkeypatch):
     w = Worker()
     monkeypatch.setattr(tunel.httpx, "post", lambda url, **kw: w("POST", url, **kw))
     monkeypatch.setattr(tunel.httpx, "request", lambda metodo, url, **kw: w(metodo, url, **kw))
+    w.dns = []   # vagas cujo DNS o site() esperou (sem rede de verdade no teste)
+    monkeypatch.setattr(tunel, "_espera_dns", lambda host, limite=30: w.dns.append(host))
     return w
 
 
@@ -247,3 +249,16 @@ def test_subir_o_cloudflared_renova_o_registro(worker, monkeypatch):
     assert len(worker.chamadas) == antes + 1
     tunel.ligar(47811)                                   # renovou há menos de 60 s: não repete
     assert len(worker.chamadas) == antes + 1
+
+
+def test_so_vaga_nova_espera_o_dns(worker, monkeypatch):
+    """Celular que pergunta o nome antes de ele existir guarda o "não existe" por 30 min: a vaga nova só sai depois
+    que o DNS responde. Reaproveitar uma vaga já criada não espera nada."""
+    d = tunel.registrar(47811)
+    monkeypatch.setattr(tunel, "_vagas", {})
+    monkeypatch.setattr(tunel, "_uso", {})
+    monkeypatch.setattr(tunel, "_vivo", lambda porta: porta is not None)
+    tunel.site(5173)                                    # s1 já existia (veio no registro)
+    assert worker.dns == []
+    tunel.site(3000)                                    # s2 é nova
+    assert worker.dns == [f"{d['id']}-s2.exemplo.com"]
