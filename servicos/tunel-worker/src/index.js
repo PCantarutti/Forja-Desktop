@@ -22,6 +22,11 @@
  *   está propagado (subdomínio novo dá 530 "Origin DNS error" nos primeiros minutos).
  * DELETE /registro, corpo {id, segredo}: apaga conexões, túnel, CNAMEs e a chave no KV.
  *
+ * Faxina (Cron Trigger diário, `faxina`): instalação desinstalada sem internet, ou PC que sumiu, deixaria túnel e
+ * CNAMEs para sempre. Túnel `forja-*` sem conexão há mais de LIMPEZA_DIAS (60) é apagado com os CNAMEs dele e a
+ * chave no KV, até 5 por rodada (o plano gratuito dá 50 subrequisições por execução). Se o PC voltar, o Forja
+ * renova o registro ao subir o cloudflared e o mesmo id ganha túnel novo e o mesmo endereço (convite ainda vale).
+ *
  * Convites (um por pessoa): chave `convite:<codigo>` no KV → {nome, criado}. Instalação nova só registra com um
  * código que exista; o registro guarda o código. Revogar = apagar a chave (scripts/convites.mjs): a pessoa não
  * registra instalação nova nem cria vaga, e o túnel dela deixa de ser renovado (o que já roda segue até ser
@@ -121,17 +126,16 @@ async function registrar(env, req) {
   const porta = Number(b.porta);
   if (!Number.isInteger(porta) || porta < 1 || porta > 65535) throw new Erro(400, "porta inválida");
   const conta = `/accounts/${env.ACCOUNT_ID}/cfd_tunnel`;
-  let reg = antigo;
-  if (!reg) {
-    // Túnel já criado numa chamada que caiu antes de gravar o KV: reaproveita em vez de bater no nome repetido.
-    const nome = `forja-${b.id}`;
-    const [existente] = await cf(env, "GET", `${conta}?name=${nome}&is_deleted=false`);
-    const t = existente || await cf(env, "POST", conta, { name: nome, config_src: "cloudflare" });
-    reg = { tunnel_id: t.id, slug: b.id, hash: await hash(b.segredo), convite: String(b.convite).toLowerCase(),
-            criado: new Date().toISOString() };
-  }
-  if (!reg.sites) {   // registro de antes das vagas também ganha a s1
-    reg.sites = [1];
+  // O túnel pelo nome, sempre: reaproveita o que uma chamada que caiu antes de gravar o KV criou, e recria o que a
+  // faxina ou alguém no painel apagou (o registro no KV apontaria para um túnel que não existe mais).
+  const nome = `forja-${b.id}`;
+  const [existente] = await cf(env, "GET", `${conta}?name=${nome}&is_deleted=false`);
+  const t = existente || await cf(env, "POST", conta, { name: nome, config_src: "cloudflare" });
+  const reg = antigo || { slug: b.id, hash: await hash(b.segredo), convite: String(b.convite).toLowerCase(),
+                          criado: new Date().toISOString() };
+  if (reg.tunnel_id !== t.id || !reg.sites) {
+    reg.tunnel_id = t.id;
+    reg.sites = reg.sites || [1];   // registro de antes das vagas também ganha a s1
     await env.REGISTROS.put(`id:${b.id}`, JSON.stringify(reg));
   }
   await cf(env, "PUT", `${conta}/${reg.tunnel_id}/configurations`, {
@@ -174,7 +178,29 @@ async function remover(env, req) {
   return json({ ok: true });
 }
 
+/** Apaga as instalações abandonadas (ver cabeçalho). Devolve os nomes dos túneis apagados. */
+export async function faxina(env, agora = Date.now()) {
+  const limite = agora - Number(env.LIMPEZA_DIAS || 60) * 86400000;
+  const tuneis = await cf(env, "GET", `/accounts/${env.ACCOUNT_ID}/cfd_tunnel?is_deleted=false&per_page=1000`);
+  const velhos = tuneis.filter((t) => /^forja-[a-z0-9]{12}$/.test(t.name) && !["healthy", "degraded"].includes(t.status)
+    // desde quando está sem conexão; o que nunca conectou conta da criação
+    && Date.parse(t.conns_inactive_at || t.conns_active_at || t.created_at) < limite).slice(0, 5);
+  if (!velhos.length) return [];
+  const dns = (await cf(env, "GET", `/zones/${env.ZONE_ID}/dns_records?type=CNAME&per_page=1000`)).filter((d) => d.comment === MARCA);
+  for (const t of velhos) {
+    for (const d of dns.filter((d) => d.content === `${t.id}.cfargotunnel.com`)) await cf(env, "DELETE", `/zones/${env.ZONE_ID}/dns_records/${d.id}`);
+    await cf(env, "DELETE", `/accounts/${env.ACCOUNT_ID}/cfd_tunnel/${t.id}/connections`).catch(() => {});
+    await cf(env, "DELETE", `/accounts/${env.ACCOUNT_ID}/cfd_tunnel/${t.id}`);
+    await env.REGISTROS.delete(`id:${t.name.slice("forja-".length)}`);
+  }
+  console.log(`faxina: ${velhos.map((t) => t.name).join(", ")}`);
+  return velhos.map((t) => t.name);
+}
+
 export default {
+  async scheduled(evento, env, ctx) {
+    ctx.waitUntil(faxina(env));
+  },
   async fetch(req, env) {
     const { pathname } = new URL(req.url);
     try {

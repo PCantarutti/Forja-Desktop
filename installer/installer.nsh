@@ -194,4 +194,45 @@ FunctionEnd
   !macro customUninstallPage
     !define MUI_PAGE_CUSTOMFUNCTION_SHOW un.forjaPaginaShow ; conclusão
   !macroend
+
+  ; Desinstalação (não a atualização, que também roda o desinstalador antigo): apaga o Cloudflare Tunnel desta
+  ; instalação antes de remover os arquivos, com o próprio backend (python portátil + app.tunel), porque o
+  ; segredo do registro está cifrado com o DPAPI do usuário. Sem internet ele desiste calado e o Worker apaga
+  ; sozinho o túnel com 60 dias sem conexão. O customUnInstall não serve: roda depois do RMDir.
+  ; Daqui para baixo é o mesmo bloco que o uninstaller.nsh do electron-builder 25 usa sem customRemoveFiles;
+  ; ao atualizar o electron-builder, conferir se ele mudou.
+  !macro customRemoveFiles
+    ${ifNot} ${isUpdated}
+      ${If} ${FileExists} "$INSTDIR\resources\python\python.exe"
+        DetailPrint "Removendo o túnel do celular (Cloudflare)..."
+        SetOutPath "$INSTDIR\resources\backend"
+        nsExec::ExecToLog '"$INSTDIR\resources\python\python.exe" -m app.tunel desinstalar'
+        Pop $0
+        SetOutPath "$TEMP" ; a pasta atual não pode ser a que vai ser apagada
+      ${EndIf}
+    ${endIf}
+
+    ${if} ${isUpdated}
+      CreateDirectory "$PLUGINSDIR\old-install"
+
+      Push ""
+      Call un.atomicRMDir
+      Pop $R0
+
+      ${if} $R0 != 0
+        DetailPrint "File is busy, aborting: $R0"
+
+        # Attempt to restore previous directory
+        Push ""
+        Call un.restoreFiles
+        Pop $R0
+
+        Abort `Can't rename "$INSTDIR" to "$PLUGINSDIR\old-install".`
+      ${endif}
+
+    ${endif}
+
+    # Remove all files (or remaining shallow directories from the block above)
+    RMDir /r $INSTDIR
+  !macroend
 !endif

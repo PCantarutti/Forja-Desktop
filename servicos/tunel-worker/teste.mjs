@@ -1,7 +1,7 @@
 // Teste do Worker sem Cloudflare: API e KV em memória. `node teste.mjs` (Node 20+).
 import assert from "node:assert/strict";
 import { timingSafeEqual } from "node:crypto";
-import worker from "./src/index.js";
+import worker, { faxina } from "./src/index.js";
 
 // Só o runtime dos Workers tem crypto.subtle.timingSafeEqual; no Node vem do node:crypto.
 crypto.subtle.timingSafeEqual ??= (a, b) => timingSafeEqual(a, b);
@@ -22,15 +22,20 @@ globalThis.fetch = async (url, init) => {
   const ok = (result) => new Response(JSON.stringify({ success: true, result }));
   const p = u.pathname.replace("/client/v4", "");
   let r;
-  if (p === "/accounts/acc/cfd_tunnel" && m === "GET") return ok([...tuneis.values()].filter((t) => t.name === u.searchParams.get("name")));
-  if (p === "/accounts/acc/cfd_tunnel" && m === "POST") { const t = { id: `t${++seq}`, name: c.name }; tuneis.set(t.id, t); return ok(t); }
+  if (p === "/accounts/acc/cfd_tunnel" && m === "GET") return ok([...tuneis.values()].filter((t) => !u.searchParams.get("name") || t.name === u.searchParams.get("name")));
+  if (p === "/accounts/acc/cfd_tunnel" && m === "POST") {
+    const t = { id: `t${++seq}`, name: c.name, status: "inactive", created_at: new Date().toISOString(), conns_active_at: null, conns_inactive_at: null };
+    tuneis.set(t.id, t);
+    return ok(t);
+  }
   if ((r = p.match(/^\/accounts\/acc\/cfd_tunnel\/(\w+)\/configurations$/))) { configs.set(r[1], c.config); return ok({}); }
   if ((r = p.match(/^\/accounts\/acc\/cfd_tunnel\/(\w+)\/token$/))) return ok(`token-${r[1]}`);
   if ((r = p.match(/^\/accounts\/acc\/cfd_tunnel\/(\w+)\/connections$/))) return ok({});
   if ((r = p.match(/^\/accounts\/acc\/cfd_tunnel\/(\w+)$/)) && m === "DELETE") { tuneis.delete(r[1]); return ok({}); }
-  if (p === "/zones/zona/dns_records" && m === "GET") return ok([...dns.values()].filter((d) => d.name === u.searchParams.get("name")));
+  if (p === "/zones/zona/dns_records" && m === "GET") return ok([...dns.values()].filter((d) => !u.searchParams.get("name") || d.name === u.searchParams.get("name")));
   if (p === "/zones/zona/dns_records" && m === "POST") { const d = { ...c, id: `d${++seq}` }; dns.set(d.id, d); return ok(d); }
   if ((r = p.match(/^\/zones\/zona\/dns_records\/(\w+)$/)) && m === "DELETE") { dns.delete(r[1]); return ok({}); }
+  if ((r = p.match(/^\/zones\/zona\/dns_records\/(\w+)$/)) && m === "PATCH") { Object.assign(dns.get(r[1]), c); return ok(dns.get(r[1])); }
   throw new Error(`rota falsa ausente: ${m} ${p}`);
 };
 const chama = (metodo, caminho, corpo, ip = "1.1.1.1") => worker.fetch(new Request(`https://w${caminho}`, {
@@ -101,6 +106,33 @@ dns.set("alheio", { id: "alheio", type: "CNAME", name: "siteantigo12.exemplo.com
 r = await chama("POST", "/registrar", { id: "siteantigo12", segredo, porta: 1, convite });
 assert.equal(r.status, 409);
 assert.equal(dns.get("alheio").content, "outro.exemplo.net");
+
+// Túnel apagado por fora (faxina, painel): o mesmo id volta com túnel novo e o mesmo endereço
+{
+  const reg = JSON.parse(kv.get("id:outroid12345"));
+  tuneis.delete(reg.tunnel_id);
+  kv.set("convite:convite-teste", JSON.stringify({ nome: "Pedro" }));
+  r = await chama("POST", "/registrar", { id: "outroid12345", segredo, porta: 47811 });
+  assert.equal(r.status, 200);
+  const novo = JSON.parse(kv.get("id:outroid12345")).tunnel_id;
+  assert.notEqual(novo, reg.tunnel_id);
+  assert.ok(dns.size && [...dns.values()].filter((x) => x.name.startsWith("outroid12345")).every((x) => x.content === `${novo}.cfargotunnel.com`));
+}
+
+// Faxina: só forja-* sem conexão há mais de LIMPEZA_DIAS; leva os CNAMEs e o KV; o resto fica
+{
+  const dia = 86400000, agora = Date.now();
+  const marca = (nome, campos) => Object.assign([...tuneis.values()].find((t) => t.name === nome), campos);
+  marca("forja-outroid12345", { status: "down", conns_inactive_at: new Date(agora - 61 * dia).toISOString() });
+  marca("forja-antigo123456", { status: "healthy", conns_active_at: new Date(agora - 90 * dia).toISOString() });
+  tuneis.set("prod", { id: "prod", name: "igenda", status: "down", conns_inactive_at: new Date(agora - 400 * dia).toISOString() });
+  tuneis.set("recente", { id: "recente", name: "forja-recente12345", status: "inactive", created_at: new Date(agora - 10 * dia).toISOString() });
+  const apagados = await faxina({ ...env, LIMPEZA_DIAS: "60" }, agora);
+  assert.deepEqual(apagados, ["forja-outroid12345"]); // conectado, de outra pessoa e recente ficam
+  assert.ok(![...dns.values()].some((x) => x.name.startsWith("outroid12345")));
+  assert.equal(kv.has("id:outroid12345"), false);
+  assert.ok(tuneis.has("prod") && tuneis.has("recente"));
+}
 
 env.LIMITE_POR_HORA = "2";
 await chama("POST", "/registrar", { id: "x" }, "9.9.9.9");

@@ -13,8 +13,12 @@ ZONE_ID = "fc1a18106f1970267dc6325de15314bb"       # Painel > o domínio > Visã
 DOMINIO = "druve.com.br"       # ex.: exemplo.com.br — o celular vai em https://<id>.exemplo.com.br
 LIMITE_POR_HORA = "30"          # registros/remoções/vagas por IP por hora (o Forja espera 5 min entre falhas)
 LIMITE_SITES = "5"              # vagas de site por instalação (cada uma é um CNAME <id>-s<n>)
+LIMPEZA_DIAS = "60"             # faxina diária: túnel forja-* sem conexão há mais que isso é apagado
 # Convites: um por pessoa, no KV (`npm run convite -- criar <codigo> "<nome>"`, ver README).
 # CF_API_TOKEN é secret: `npx wrangler secret put CF_API_TOKEN` (nunca neste arquivo).
+
+[triggers]
+crons = ["17 6 * * *"]          # faxina, todo dia às 06:17 UTC
 
 [[kv_namespaces]]
 binding = "REGISTROS"

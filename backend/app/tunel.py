@@ -63,6 +63,7 @@ _proc: subprocess.Popen | None = None
 # o celular pede o site de novo (/mobile/expose) e a vaga volta a apontar para ele.
 _vagas: dict[int, int] = {}
 _uso: dict[int, float] = {}
+_renovado_em = 0.0   # último registrar() que deu certo nesta execução
 # O vigia (mobile.vigia_lan) e a troca de modo chamam ligar() em threads: sem trava subiam dois cloudflared.
 _trava = threading.RLock()
 
@@ -114,6 +115,8 @@ def registrar(porta: int, convite: str = "") -> dict:
         raise RuntimeError(corpo.get("erro") or f"Serviço de túnel respondeu HTTP {r.status_code}")
     d.update(url=corpo["url"], token=corpo["tunnel_token"], porta=porta, convite=convite, sites=corpo.get("sites") or [])
     _grava(d)
+    global _renovado_em
+    _renovado_em = time.time()
     return d
 
 
@@ -218,13 +221,16 @@ def rodando() -> bool:
 
 
 def ligar(porta: int) -> None:
-    """Deixa o túnel em dia (idempotente): renova o registro se a porta mudou ou ele é de antes das vagas, e sobe o
-    cloudflared se está parado. Renovar não derruba nada (o ingress é configuração remota, o cloudflared pega
-    sozinho). Se a renovação falha e já há token, o túnel sobe com ele e o erro sobe depois, para o vigia tentar
-    de novo mais tarde. Bloqueante."""
+    """Deixa o túnel em dia (idempotente): renova o registro sempre que vai subir o cloudflared (ao abrir o Forja,
+    ou porque ele caiu) e quando a porta mudou ou o registro é de antes das vagas; depois sobe o cloudflared se está
+    parado. Renovar a cada subida é o que traz de volta a instalação que a faxina do Worker apagou (60 dias sem
+    conexão): o mesmo id ganha túnel novo e o mesmo endereço. Renovar não derruba nada (o ingress é configuração
+    remota, o cloudflared pega sozinho). Se a renovação falha e já há token, o túnel sobe com ele e o erro sobe
+    depois, para o vigia tentar de novo mais tarde. Bloqueante."""
     with _trava:
         d, erro = estado(), None
-        if not d.get("token") or d.get("porta") != porta or "sites" not in d:
+        vai_subir = not rodando() and time.time() - _renovado_em > 60   # define_modo acabou de registrar: não repete
+        if not d.get("token") or d.get("porta") != porta or "sites" not in d or vai_subir:
             try:
                 d = registrar(porta)
             except RuntimeError as e:
@@ -258,3 +264,21 @@ def parar() -> None:
             except subprocess.TimeoutExpired:
                 _proc.kill()
         _proc = None
+
+
+def desinstalar() -> None:
+    """Chamado pelo desinstalador (installer/installer.nsh, customRemoveFiles), não na atualização: apaga o túnel na
+    Cloudflare e põe o modo do celular em "só rede local" (os dados do Forja ficam, e uma reinstalação não deve
+    subir tentando um túnel que não existe). Sem internet, desiste calado: a faxina do Worker apaga em 60 dias."""
+    try:
+        remover()
+        print("Forja: túnel removido", flush=True)
+    except (RuntimeError, OSError) as e:
+        print(f"Forja: túnel não removido ({e}); o serviço apaga sozinho depois de 60 dias sem conexão", flush=True)
+    modo = config.DATA_DIR / "mobile_acesso"
+    if modo.exists() and modo.read_text(encoding="utf-8").strip() == "cloudflare":
+        modo.write_text("local", encoding="utf-8")
+
+
+if __name__ == "__main__" and sys.argv[1:] == ["desinstalar"]:   # python -m app.tunel desinstalar
+    desinstalar()

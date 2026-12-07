@@ -217,3 +217,33 @@ def test_renovacao_falhando_sobe_com_o_token_que_ja_tem(worker, monkeypatch):
     with pytest.raises(RuntimeError):
         tunel.ligar(47812)                         # porta mudou: precisa renovar, e a renovação falha
     assert len(subiu) == 1 and subiu[0].startswith("tok-")
+
+
+def test_desinstalar_apaga_o_tunel_e_volta_para_rede_local(worker, monkeypatch):
+    tunel.registrar(47811)
+    (config.DATA_DIR / "mobile_acesso").write_text("cloudflare", encoding="utf-8")
+    tunel.desinstalar()
+    assert not worker.reg and tunel.estado() == {}
+    assert (config.DATA_DIR / "mobile_acesso").read_text(encoding="utf-8") == "local"
+
+
+def test_desinstalar_sem_internet_nao_trava_o_desinstalador(worker, monkeypatch):
+    tunel.registrar(47811)
+
+    def fora(*a, **kw):
+        raise httpx.ConnectError("sem rede")
+    monkeypatch.setattr(tunel.httpx, "request", fora)
+    tunel.desinstalar()                                  # não levanta: a faxina do Worker cobre
+
+
+def test_subir_o_cloudflared_renova_o_registro(worker, monkeypatch):
+    """Ao abrir o Forja (cloudflared parado) o registro é renovado: é o que recria o túnel que a faxina apagou."""
+    tunel.registrar(47811)
+    monkeypatch.setattr(tunel, "_renovado_em", 0.0)
+    monkeypatch.setattr(tunel, "_sobe", lambda d: None)
+    monkeypatch.setattr(tunel, "rodando", lambda: False)
+    antes = len(worker.chamadas)
+    tunel.ligar(47811)
+    assert len(worker.chamadas) == antes + 1
+    tunel.ligar(47811)                                   # renovou há menos de 60 s: não repete
+    assert len(worker.chamadas) == antes + 1

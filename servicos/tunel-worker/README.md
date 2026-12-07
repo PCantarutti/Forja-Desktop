@@ -39,6 +39,16 @@ Revogar impede a pessoa de registrar instalação nova, renovar a dela (troca de
 túnel que já está rodando continua até ser removido no painel (Zero Trust › Redes › Túneis, `forja-<id>`).
 Registros de antes dos convites (sem código) continuam valendo.
 
+## Limpeza do que foi abandonado
+
+- **Faxina diária** (Cron Trigger, 06:17 UTC): túnel `forja-<id>` sem conexão há mais de `LIMPEZA_DIAS` (60) é
+  apagado com os CNAMEs dele e o registro no KV, até 5 por rodada. Túneis com outro nome não entram.
+- **Desinstalador** do Forja (`installer/installer.nsh`, `customRemoveFiles`): antes de apagar os arquivos roda
+  `python -m app.tunel desinstalar`, que chama `DELETE /registro` e volta o modo do celular para "só rede local".
+  Na atualização não roda. Sem internet, desiste calado e a faxina cobre.
+- **Volta depois da faxina**: o Forja renova o registro sempre que sobe o cloudflared; o registro procura o túnel
+  pelo nome e recria se ele não existe mais, então o PC que voltou ganha o mesmo endereço (se o convite vale).
+
 ## Rotas
 
 - `POST /registrar` `{id, segredo, porta, convite}` → `{url, tunnel_token, sites}` (convite só na 1ª vez). Idempotente: mesmo id e segredo
