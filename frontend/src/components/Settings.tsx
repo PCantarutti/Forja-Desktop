@@ -1631,36 +1631,6 @@ function LayoutCockpit() {
   );
 }
 
-function SlotModels({ provider, value, onChange }: { provider: string; value: string; onChange: (m: string) => void }) {
-  const [models, setModels] = useState<string[]>([]);
-  const [error, setError] = useState("");
-  useEffect(() => {
-    setError("");
-    if (!provider) return setModels([]);
-    api
-      .get<{ models: string[] }>(`/models?provider=${encodeURIComponent(provider)}&all=1`)
-      .then((r) => setModels(r.models))
-      .catch((e) => {
-        setModels([]);
-        setError(e.message);
-      });
-  }, [provider]);
-  return (
-    <>
-      <select className={`${input} font-mono`} value={value} disabled={!provider} onChange={(e) => onChange(e.target.value)}>
-        <option value="">(nenhum)</option>
-        {value && !models.includes(value) && <option value={value}>{value}</option>}
-        {models.map((m) => (
-          <option key={m} value={m}>
-            {m}
-          </option>
-        ))}
-      </select>
-      {error && <p className="text-xs text-red-300">{error}</p>}
-    </>
-  );
-}
-
 function Subagents({ s, set }: { s: AppSettings; set: <K extends keyof AppSettings>(k: K, v: AppSettings[K]) => void }) {
   // slot ausente (banco salvo antes de existir) não pode derrubar a tela inteira
   const spec = (slot: (typeof SLOTS)[number]["key"]) => s.subagents[slot] ?? { provider: "", model: "" };
@@ -1678,24 +1648,23 @@ function Subagents({ s, set }: { s: AppSettings; set: <K extends keyof AppSettin
         <section key={slot.key} className="space-y-2 rounded-xl border border-line bg-surface p-4">
           <h3 className="text-sm text-fg">{slot.title}</h3>
           <p className="text-xs text-muted">{slot.hint}</p>
-          <div className="grid grid-cols-[10rem_1fr] gap-2">
-            <select
-              className={input}
-              value={spec(slot.key).provider}
-              onChange={(e) => change(slot.key, { provider: e.target.value, model: "" })}
-            >
-              <option value="">(desligado)</option>
-              {s.providers.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-            <SlotModels
+          {/* Mesmo seletor do chat e da aba Maestro: lista os provedores E os GGUF da IA local (o select antigo
+              só mostrava os provedores cadastrados, e a IA local não é um deles). */}
+          <div className="flex items-center gap-2 [&>div]:ml-0">
+            <ModelPicker
               provider={spec(slot.key).provider}
-              value={spec(slot.key).model}
-              onChange={(m) => change(slot.key, { model: m })}
+              model={spec(slot.key).model}
+              autoFallback={false}
+              loadLocal={false}
+              onChange={(provider, model) => change(slot.key, { provider, model })}
             />
+            {spec(slot.key).model ? (
+              <button className={btn} onClick={() => change(slot.key, { provider: "", model: "" })}>
+                Desligar
+              </button>
+            ) : (
+              <span className="text-xs text-faint">desligado</span>
+            )}
           </div>
         </section>
       ))}
