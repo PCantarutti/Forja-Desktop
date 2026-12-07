@@ -53,6 +53,10 @@ def test_pedido_com_varios_passos_sem_lista_recebe_um_lembrete(monkeypatch, tmp_
     assert len(lembretes) == 1  # uma vez por execução, não a cada passo
 
 
+def test_pedido_de_um_passo_nao_recebe(monkeypatch, tmp_path):
+    assert _roda(monkeypatch, tmp_path, [_escreve("a.txt")]) == []
+
+
 def test_pedido_so_de_leitura_nao_recebe(monkeypatch, tmp_path):
     (tmp_path / "a.txt").write_text("x\n", encoding="utf-8")
     ler = {"name": "list_dir", "arguments": {"path": "."}}

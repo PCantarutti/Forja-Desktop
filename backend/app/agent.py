@@ -40,7 +40,7 @@ def _props(nome: str) -> dict | None:
 
 LEITURAS = frozenset({"read_file", "grep", "glob", "list_dir", "tree", "ast", "imports", "code_search", "lsp"})
 LIMITE_LEITURAS = 8  # leituras seguidas antes da dica do explore
-LIMITE_SEM_LISTA = 3  # chamadas num pedido que alterou algo, sem lista de tarefas, antes do lembrete
+LIMITE_SEM_LISTA = 2  # chamadas num pedido que alterou algo, sem lista, antes do lembrete (com 3 a lista de um pedido de 3 passos nascia toda concluída)
 
 
 def _mutante(nome: str) -> bool:
@@ -1959,7 +1959,7 @@ async def run_agent(conv_id: int, req: RunRequest, run: Run) -> AsyncIterator[di
                          "use explore com a pergunta: ele lê num contexto próprio e devolve só o relatório, "
                          "sem encher a sua janela.", to_model=True)
         # Lista de tarefas: a regra no prompt sozinha quase nunca bastava (o Qwen4 raramente criava a lista,
-        # 2026-12-06). Como o lembrete do TodoWrite no Claude Code: pedido que já passou de 3 chamadas e alterou
+        # 2026-12-06). Como o lembrete do TodoWrite no Claude Code: pedido que já passou de 2 chamadas e alterou
         # algo, sem lista, recebe um lembrete por execução. Pedido simples (1-2 passos, só leitura) fica sem.
         run.chamadas += sum(1 for c in calls if c["name"] not in ("update_tasks", "ask_user"))
         run.alterou = run.alterou or any(_mutante(c["name"]) for c in calls)
