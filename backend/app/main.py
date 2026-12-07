@@ -4118,8 +4118,10 @@ async def mobile_expose(name: str, request: Request):
     try:
         if request.headers.get("x-forja-via") == "lan":
             return {"url": await mobile.lan_site(port)}
-        if request.headers.get("x-forja-via") == "tunel":   # o túnel só tem o hostname do porteiro (/api)
-            raise HTTPException(502, "Sites do agente não abrem pelo Cloudflare Tunnel: use a rede local ou o Tailscale")
+        if request.headers.get("x-forja-via") == "tunel":
+            # Vaga do túnel (tunel.site): o site fica na internet e só abre com o token do celular, que o app põe
+            # na 1ª URL (`token_na_url`) e o porteiro troca por cookie.
+            return {"url": await asyncio.to_thread(tunel.site, port), "token_na_url": True}
         return {"url": await asyncio.to_thread(mobile.expose, port)}
     except (RuntimeError, OSError, subprocess.SubprocessError) as e:
         raise HTTPException(502, str(e))

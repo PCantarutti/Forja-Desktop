@@ -15,22 +15,47 @@ conexão de saída. Com o túnel, cada instalação ganha `https://<id>.<seu-dom
 
 O Forja nunca recebe o token da conta, só o do próprio túnel (que só serve para rodar aquele túnel).
 
+## Sites do agente: vagas
+
+O site que o agente sobe (`serve_start`, `npm run dev`) abre no celular em `https://<id>-s<n>.<dominio>`. O túnel
+tem uma regra só (tudo → porteiro do PC), e o porteiro reconhece o Host de uma vaga e repassa ao
+`localhost:<porta>` daquele site (`mobile._site_pelo_tunel`). A vaga é da instalação, não do site: quando um site
+para, o próximo herda a vaga e o endereço, que já está propagado no DNS (subdomínio novo dá 530 nos primeiros
+minutos). A `s1` nasce com o registro; outras só quando há mais de um site vivo ao mesmo tempo
+(`POST /site`). O site fica na internet, então só abre com o token do celular: o app abre `…?t=<token>`, o
+porteiro troca por cookie `Secure; HttpOnly` e tira o token da URL; sem cookie, 403.
+
+## Convites (um por pessoa)
+
+Instalação nova só registra com um código que exista no KV (`convite:<codigo>`). Pelo `npm run convite`:
+
+```
+npm run convite -- criar <codigo> "<nome>"
+npm run convite -- listar
+npm run convite -- revogar <codigo>
+```
+
+Revogar impede a pessoa de registrar instalação nova, renovar a dela (troca de porta) e criar vagas de site. O
+túnel que já está rodando continua até ser removido no painel (Zero Trust › Redes › Túneis, `forja-<id>`).
+Registros de antes dos convites (sem código) continuam valendo.
+
 ## Rotas
 
-- `POST /registrar` `{id, segredo, porta, convite?}` → `{url, tunnel_token}`. Idempotente: mesmo id e segredo
+- `POST /registrar` `{id, segredo, porta, convite}` → `{url, tunnel_token, sites}` (convite só na 1ª vez). Idempotente: mesmo id e segredo
   devolvem o mesmo túnel (e regravam o ingress para a porta enviada). Segredo errado → 403.
-- `DELETE /registro` `{id, segredo}` → apaga conexões, túnel, CNAME e o registro no KV.
+- `POST /site` `{id, segredo, n}` → cria a vaga de site n (CNAME `<id>-s<n>`), de 1 a `LIMITE_SITES`.
+- `DELETE /registro` `{id, segredo}` → apaga conexões, túnel, todos os CNAMEs e o registro no KV.
 - `GET /` → saúde.
 
-Respostas de erro: `{erro: "..."}`. `403 {erro: "convite"}` = falta o código de convite certo.
+Respostas de erro: `{erro: "..."}`. `403 {erro: "convite"}` = convite ausente, inexistente ou revogado.
 
 ## Limites
 
 - Subdomínio de um nível (`<id>.dominio`): o certificado universal gratuito não cobre dois níveis.
 - Conta gratuita: até 1000 túneis por conta; zonas novas no plano gratuito têm teto de registros DNS
   (200 nas criadas depois de set/2024). Cada instalação ocupa um de cada.
-- Abuso: `LIMITE_POR_HORA` tentativas por IP (aproximado: KV é eventualmente consistente) e `CONVITE` opcional.
-- Sites que o agente sobe (`serve_start`) não saem pelo túnel: ele só leva o `/api` do porteiro.
+- Abuso: `LIMITE_POR_HORA` (30) tentativas por IP (aproximado: KV é eventualmente consistente) e `CONVITE` opcional.
+- Sites do agente saem por vagas (`<id>-s1` … `<id>-s5`, `LIMITE_SITES`), reaproveitadas: ver abaixo.
 - Subdomínio recém-criado: nos primeiros 2–3 minutos a borda da Cloudflare alterna entre responder e dar
   530 ("Origin DNS error") enquanto o CNAME propaga. Passa sozinho; o app trata como PC fora do ar.
 - O Worker só mexe em túneis `forja-<id>` e em CNAMEs com o comentário `Forja (tunel-worker)` (os que ele criou):
@@ -47,8 +72,8 @@ Respostas de erro: `{erro: "..."}`. `403 {erro: "convite"}` = falta o código de
 2. `cd servicos/tunel-worker` e `npx wrangler login` (abre o navegador).
 3. `npx wrangler kv namespace create REGISTROS` e copie o `id` para `wrangler.toml`.
 4. Preencha `ACCOUNT_ID`, `ZONE_ID` e `DOMINIO` no `wrangler.toml`.
-5. `npx wrangler secret put CF_API_TOKEN` (cole o token quando pedir) e, se quiser convite,
-   `npx wrangler secret put CONVITE`.
+5. `npx wrangler secret put CF_API_TOKEN` (cole o token com clique direito ou Ctrl+Shift+V; o `GET /` diz
+   `token_configurado`) e crie o primeiro convite: `npm run convite -- criar <codigo> "<nome>"`.
 6. Troque `forja-tunel.druve.com.br` em `routes` (wrangler.toml) por `forja-tunel.<seu-dominio>` e rode
    `npx wrangler deploy`: o Worker passa a atender nesse subdomínio (a Cloudflare cria o DNS e o certificado).
 7. No Forja, o endereço do Worker é `TUNEL_WORKER` em `backend/app/tunel.py` (ou `FORJA_TUNEL_WORKER` no

@@ -22,10 +22,15 @@ class Worker:
         if metodo == "DELETE":
             self.reg.pop(json["id"], None)
             return httpx.Response(200, json={"ok": True})
+        if url.endswith("/site"):
+            r["sites"] = sorted({*r["sites"], json["n"]})
+            return httpx.Response(200, json={"url": f"https://{json['id']}-s{json['n']}.exemplo.com", "sites": r["sites"]})
         if self.convite and json.get("convite") != self.convite:
             return httpx.Response(403, json={"erro": "convite"})
-        self.reg.setdefault(json["id"], {"segredo": json["segredo"], "porta": json["porta"]})["porta"] = json["porta"]
-        return httpx.Response(200, json={"url": f"https://{json['id']}.exemplo.com", "tunnel_token": f"tok-{json['id']}"})
+        r = self.reg.setdefault(json["id"], {"segredo": json["segredo"], "sites": [1]})
+        r["porta"] = json["porta"]
+        return httpx.Response(200, json={"url": f"https://{json['id']}.exemplo.com", "tunnel_token": f"tok-{json['id']}",
+                                         "sites": r["sites"]})
 
 
 @pytest.fixture
@@ -128,3 +133,87 @@ def test_pulso_no_sse_ocioso_sem_perder_evento():
         return [ev async for ev in main.com_pulso(lento(), intervalo=0.1)]
     saida = asyncio.run(roteiro())
     assert saida[-2:] == ["a", "b"] and saida.count(None) >= 2
+
+
+def test_vagas_de_site_reaproveitam_endereco(worker, monkeypatch):
+    """Site que parou libera a vaga: o próximo site usa o mesmo endereço (já propagado), sem pedir vaga nova."""
+    d = tunel.registrar(47811)
+    monkeypatch.setattr(tunel, "_vagas", {})
+    monkeypatch.setattr(tunel, "_uso", {})
+    vivos = {5173}
+    monkeypatch.setattr(tunel, "_vivo", lambda porta: porta in vivos)
+    s1 = f"https://{d['id']}-s1.exemplo.com"
+    assert tunel.site(5173) == s1                       # a s1 já veio no registro: nada no Worker
+    assert tunel.site(5173) == s1                       # o mesmo site de novo: mesma vaga
+    assert not any(c[1] == "site" for c in worker.chamadas)
+    vivos.add(3000)
+    assert tunel.site(3000) == f"https://{d['id']}-s2.exemplo.com"   # dois sites ao mesmo tempo: vaga nova
+    assert tunel.estado()["sites"] == [1, 2]
+    vivos.discard(5173)                                 # a conversa acabou e o site da s1 parou
+    assert tunel.site(8080) == s1                       # o site novo herda a s1
+    assert tunel.porta_do_site(f"{d['id']}-s1.exemplo.com") == 8080
+    assert tunel.porta_do_site(f"{d['id']}-s3.exemplo.com") is None
+    assert tunel.porta_do_site(f"{d['id']}.exemplo.com") is None
+    assert sum(c[1] == "site" for c in worker.chamadas) == 1
+
+
+def test_todas_as_vagas_vivas_toma_a_mais_antiga(worker, monkeypatch):
+    tunel.registrar(47811)
+    monkeypatch.setattr(tunel, "_vagas", {})
+    monkeypatch.setattr(tunel, "_uso", {})
+    monkeypatch.setattr(tunel, "_vivo", lambda porta: True)
+    urls = [tunel.site(p) for p in range(4000, 4000 + tunel.LIMITE_SITES)]
+    assert len(set(urls)) == tunel.LIMITE_SITES
+    assert tunel.site(9999) == urls[0]                  # sem vaga livre: a usada há mais tempo
+
+
+def test_site_pelo_tunel_troca_token_por_cookie(monkeypatch):
+    monkeypatch.setattr(mobile, "token", lambda: "tk")
+    monkeypatch.setattr(tunel, "_vagas", {1: 5173})
+    repassados = []
+
+    def proxy(porta, liberado=None):
+        async def asgi(scope, receive, send):
+            repassados.append((porta, dict(scope["headers"]).get(b"cookie")))
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+        return asgi
+    monkeypatch.setattr(mobile, "_proxy_site", proxy)
+
+    async def app(scope, receive, send):
+        raise AssertionError("vaga de site não pode chegar na API")
+
+    async def pede(headers, query=b"", tipo="http"):
+        saida = []
+
+        async def send(m):
+            saida.append(m)
+        await mobile._porteiro(app)({"type": tipo, "path": "/pagina", "query_string": query,
+                                     "headers": [(b"host", b"abcdefghijkl-s1.exemplo.com"), *headers]}, None, send)
+        return saida[0]
+
+    async def roteiro():
+        assert (await pede([]))["status"] == 403                             # sem token
+        assert (await pede([], b"t=errado"))["status"] == 403
+        r = await pede([], b"t=tk&x=1")                                      # token na URL: vira cookie
+        hs = dict(r["headers"])
+        assert r["status"] == 302 and hs[b"location"] == b"/pagina?x=1"
+        assert b"forja_site=tk" in hs[b"set-cookie"] and b"HttpOnly" in hs[b"set-cookie"]
+        r = await pede([(b"cookie", b"tema=escuro; forja_site=tk")])         # com o cookie: repassa sem ele
+        assert r["status"] == 200 and repassados == [(5173, b"tema=escuro")]
+        assert (await pede([(b"cookie", b"forja_site=outro")], tipo="websocket"))["type"] == "websocket.close"
+    asyncio.run(roteiro())
+
+
+def test_renovacao_falhando_sobe_com_o_token_que_ja_tem(worker, monkeypatch):
+    """Worker fora (ou 429) na renovação: o túnel sobe com o token guardado e o erro vai para o vigia esperar."""
+    tunel.registrar(47811)
+    subiu = []
+    monkeypatch.setattr(tunel, "_sobe", lambda d: subiu.append(d["token"]))
+    monkeypatch.setattr(tunel, "rodando", lambda: bool(subiu))
+
+    def fora(porta, convite=""):
+        raise RuntimeError("Muitas tentativas")
+    monkeypatch.setattr(tunel, "registrar", fora)
+    with pytest.raises(RuntimeError):
+        tunel.ligar(47812)                         # porta mudou: precisa renovar, e a renovação falha
+    assert len(subiu) == 1 and subiu[0].startswith("tok-")

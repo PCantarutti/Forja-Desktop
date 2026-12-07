@@ -36,44 +36,71 @@ globalThis.fetch = async (url, init) => {
 const chama = (metodo, caminho, corpo, ip = "1.1.1.1") => worker.fetch(new Request(`https://w${caminho}`, {
   method: metodo, body: JSON.stringify(corpo), headers: { "cf-connecting-ip": ip } }), env);
 
-const id = "abc123def456", segredo = "a".repeat(64);
-let r = await chama("POST", "/registrar", { id, segredo, porta: 47811 });
+const nomes = () => [...dns.values()].map((x) => x.name).sort();
+kv.set("convite:convite-teste", JSON.stringify({ nome: "Pedro" }));
+const id = "abc123def456", segredo = "a".repeat(64), convite = "Convite-Teste"; // código não diferencia maiúsculas
+
+let r = await chama("POST", "/registrar", { id, segredo, porta: 47811 }); // sem convite
+assert.deepEqual([r.status, (await r.json()).erro], [403, "convite"]);
+r = await chama("POST", "/registrar", { id, segredo, porta: 47811, convite: "errado" });
+assert.equal(r.status, 403);
+r = await chama("POST", "/registrar", { id, segredo, porta: 47811, convite });
 assert.equal(r.status, 200);
 const d = await r.json();
 assert.equal(d.url, `https://${id}.exemplo.com`);
-assert.equal(dns.size, 1);
-assert.equal([...dns.values()][0].content, "t1.cfargotunnel.com");
-assert.equal(configs.get("t1").ingress[0].service, "http://localhost:47811");
+assert.deepEqual(d.sites, [1]);                       // a vaga s1 nasce com o registro (sem 530 no 1º site)
+assert.deepEqual(nomes(), [`${id}-s1.exemplo.com`, `${id}.exemplo.com`]);
+assert.ok([...dns.values()].every((x) => x.content === "t1.cfargotunnel.com"));
+assert.deepEqual(configs.get("t1").ingress, [{ service: "http://localhost:47811" }]); // uma regra: o porteiro separa
+assert.equal(JSON.parse(kv.get(`id:${id}`)).convite, "convite-teste");
 
-r = await chama("POST", "/registrar", { id, segredo, porta: 47812 }); // idempotente, porta nova
+r = await chama("POST", "/registrar", { id, segredo, porta: 47812 }); // idempotente, porta nova, convite já guardado
 assert.equal((await r.json()).tunnel_token, d.tunnel_token);
-assert.equal(tuneis.size, 1); assert.equal(dns.size, 1);
+assert.equal(tuneis.size, 1); assert.equal(dns.size, 2);
 assert.equal(configs.get("t1").ingress[0].service, "http://localhost:47812");
+
+r = await chama("POST", "/site", { id, segredo, n: 2 });            // vaga nova
+assert.deepEqual(await r.json(), { url: `https://${id}-s2.exemplo.com`, sites: [1, 2] });
+r = await chama("POST", "/site", { id, segredo, n: 2 });            // repetir não duplica
+assert.equal(dns.size, 3);
+assert.equal((await chama("POST", "/site", { id, segredo, n: 6 })).status, 400); // acima do LIMITE_SITES (5)
+assert.equal((await chama("POST", "/site", { id: "naoexiste123", segredo, n: 1 })).status, 404);
 
 r = await chama("POST", "/registrar", { id, segredo: "b".repeat(64), porta: 1 }); // dono errado
 assert.equal(r.status, 403);
+assert.equal((await chama("POST", "/site", { id, segredo: "b".repeat(64), n: 3 })).status, 403);
 r = await chama("DELETE", "/registro", { id, segredo: "b".repeat(64) });
 assert.equal(r.status, 403);
 
-r = await chama("POST", "/registrar", { id: "outroid12345", segredo, porta: 47811 }); // 2ª instalação
+r = await chama("POST", "/registrar", { id: "outroid12345", segredo, porta: 47811, convite }); // 2ª instalação
 assert.equal((await r.json()).url, "https://outroid12345.exemplo.com");
 assert.equal(tuneis.size, 2);
 
-r = await chama("DELETE", "/registro", { id, segredo });
+r = await chama("DELETE", "/registro", { id, segredo });            // apaga túnel, API e as duas vagas
 assert.equal(r.status, 200);
-assert.equal(tuneis.size, 1); assert.equal(dns.size, 1); assert.equal(kv.has(`id:${id}`), false);
+assert.equal(tuneis.size, 1); assert.deepEqual(nomes(), ["outroid12345-s1.exemplo.com", "outroid12345.exemplo.com"]);
+assert.equal(kv.has(`id:${id}`), false);
+
+// Convite revogado: a instalação dela não renova nem cria vaga; quem tem outro convite segue
+kv.delete("convite:convite-teste");
+assert.deepEqual([(r = await chama("POST", "/registrar", { id: "outroid12345", segredo, porta: 1 })).status, (await r.json()).erro], [403, "convite"]);
+assert.equal((await chama("POST", "/site", { id: "outroid12345", segredo, n: 2 })).status, 403);
+kv.set("convite:convite-teste", JSON.stringify({ nome: "Pedro" }));
+
+// Registro de antes dos convites (sem código no KV) continua valendo
+kv.set("id:antigo123456", JSON.stringify({ tunnel_id: "tx", slug: "antigo123456", hash: await (async () => {
+  const b = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(segredo));
+  return [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join("");
+})() }));
+r = await chama("POST", "/registrar", { id: "antigo123456", segredo, porta: 1 });
+assert.equal(r.status, 200);
+assert.deepEqual((await r.json()).sites, [1]);                     // e ganha a vaga s1
 
 // CNAME alheio com o mesmo nome (o site do dono do domínio): recusa, não sobrescreve
 dns.set("alheio", { id: "alheio", type: "CNAME", name: "siteantigo12.exemplo.com", content: "outro.exemplo.net" });
-r = await chama("POST", "/registrar", { id: "siteantigo12", segredo, porta: 1 });
+r = await chama("POST", "/registrar", { id: "siteantigo12", segredo, porta: 1, convite });
 assert.equal(r.status, 409);
 assert.equal(dns.get("alheio").content, "outro.exemplo.net");
-
-env.CONVITE = "segredo-do-convite";
-r = await chama("POST", "/registrar", { id: "novo12345678", segredo, porta: 1 });
-assert.deepEqual([r.status, (await r.json()).erro], [403, "convite"]);
-r = await chama("POST", "/registrar", { id: "novo12345678", segredo, porta: 1, convite: "segredo-do-convite" });
-assert.equal(r.status, 200);
 
 env.LIMITE_POR_HORA = "2";
 await chama("POST", "/registrar", { id: "x" }, "9.9.9.9");

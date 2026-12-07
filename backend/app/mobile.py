@@ -247,11 +247,61 @@ def _host_quer() -> str | None:
     return "127.0.0.1" if modo() == "cloudflare" else None
 
 
+COOKIE_SITE = "forja_site"
+
+
+async def _site_pelo_tunel(scope, receive, send, porta: int) -> None:
+    """Site do agente numa vaga do túnel (tunel.site). Fica na internet, então só abre com o token do celular:
+    o app abre `...?t=<token>`, e aqui ele vira cookie (Secure, HttpOnly) e sai da URL num 302; o WebView manda o
+    cookie sozinho nas próximas requisições, inclusive no WebSocket do HMR. O cookie não segue para o site."""
+    from http.cookies import SimpleCookie
+    from urllib.parse import parse_qsl, urlencode
+
+    headers = dict(scope["headers"])
+    biscoito = SimpleCookie()
+    try:
+        biscoito.load(headers.get(b"cookie", b"").decode("latin-1"))
+    except Exception:  # cookie malformado de outro site no mesmo navegador: trata como sem cookie
+        biscoito = SimpleCookie()
+    ok = COOKIE_SITE in biscoito and secrets.compare_digest(biscoito[COOKIE_SITE].value, token())
+    query = parse_qsl(scope.get("query_string", b"").decode("latin-1"), keep_blank_values=True)
+    t = next((v for k, v in query if k == "t"), "")
+    if scope["type"] == "http" and t and secrets.compare_digest(t, token()):
+        resto = urlencode([(k, v) for k, v in query if k != "t"])
+        await send({"type": "http.response.start", "status": 302, "headers": [
+            (b"location", (scope["path"] + (f"?{resto}" if resto else "")).encode("latin-1")),
+            (b"set-cookie", f"{COOKIE_SITE}={token()}; Path=/; Max-Age=2592000; Secure; HttpOnly; SameSite=Lax".encode()),
+            (b"cache-control", b"no-store")]})
+        await send({"type": "http.response.body", "body": b""})
+        return
+    if not ok:
+        if scope["type"] == "websocket":
+            await send({"type": "websocket.close", "code": 1008})
+        else:
+            await send({"type": "http.response.start", "status": 403, "headers": [(b"content-type", b"text/plain; charset=utf-8")]})
+            await send({"type": "http.response.body", "body": "Abra este site pelo app Forja.".encode()})
+        return
+    del biscoito[COOKIE_SITE]
+    resto = "; ".join(f"{k}={m.value}" for k, m in biscoito.items())
+    hs = [(k, v) for k, v in scope["headers"] if k != b"cookie"] + ([(b"cookie", resto.encode("latin-1"))] if resto else [])
+    await _proxy_site(porta, liberado=lambda _: True)({**scope, "headers": hs}, receive, send)
+
+
 def _porteiro(app):
-    """ASGI: só /api e só com o token do celular (header x-forja-token ou ?t=, para <Image> e vídeo)."""
+    """ASGI: só /api e só com o token do celular (header x-forja-token ou ?t=, para <Image> e vídeo). Host de vaga
+    de site do túnel (`<id>-s<n>.`) vai para o site daquela vaga (_site_pelo_tunel)."""
     from urllib.parse import parse_qs
 
+    from . import tunel
+
     async def asgi(scope, receive, send):
+        if scope["type"] in ("http", "websocket"):
+            porta = tunel.porta_do_site(dict(scope["headers"]).get(b"host", b"").decode("latin-1"))
+            if porta:
+                return await _site_pelo_tunel(scope, receive, send, porta)
+        if scope["type"] == "websocket":   # a API não tem WebSocket: nada entra por aqui sem token
+            await send({"type": "websocket.close", "code": 1008})
+            return
         if scope["type"] == "http":
             headers = dict(scope["headers"])
             dado = headers.get(b"x-forja-token", b"").decode() or \
@@ -285,25 +335,28 @@ async def reconcilia(app, avisar: bool = True) -> None:
         await liga_lan(app, avisar=avisar)
 
 
+TUNEL_ESPERA = 300  # s entre tentativas do túnel que falhou
+
+
 async def vigia_lan(app, intervalo: float = 5.0) -> None:
     """Mantém o porteiro (rede local e/ou destino do túnel) e o cloudflared no ar conforme a aba Celular. A porta
     pode estar presa por alguns segundos quando o app reinicia na atualização (o processo antigo ainda saindo):
     uma tentativa só deixava a LAN desligada até alguém mexer, o celular perdia o PC e a pessoa gerava QR novo à
     toa (o token nem tinha mudado). O cloudflared que morrer (rede caiu feio, alguém matou) volta aqui também."""
     from . import tunel
-    avisou = avisou_tunel = False
+    avisou, tunel_depois = False, 0.0
     while True:
         await reconcilia(app, avisar=not avisou)
         avisou = bool(_host_quer() and not _lan)
-        if modo() == "cloudflare" and _lan and not tunel.rodando():
+        if modo() == "cloudflare" and _lan and time.time() >= tunel_depois:
             try:
-                await asyncio.to_thread(tunel.ligar, LAN_PORTA)
-                avisou_tunel = False
-            except Exception as e:   # sem internet, Worker fora: tenta de novo na próxima volta
-                if not avisou_tunel:
-                    print(f"Forja: túnel Cloudflare indisponível: {e} (tentando de novo)", flush=True)
-                avisou_tunel = True
-        await asyncio.sleep(intervalo if avisou or avisou_tunel else 30)
+                await asyncio.to_thread(tunel.ligar, LAN_PORTA)   # sobe se parou, renova se precisa
+            except Exception as e:
+                # Sem internet, Worker fora ou limite por IP: espera TUNEL_ESPERA. Tentar a cada volta gastava o
+                # limite do Worker (e as gravações diárias do KV dele) e nunca saía do 429.
+                print(f"Forja: túnel Cloudflare: {e} (tento de novo em {TUNEL_ESPERA // 60} min)", flush=True)
+                tunel_depois = time.time() + TUNEL_ESPERA
+        await asyncio.sleep(intervalo if avisou else 30)
 
 
 async def liga_lan(app, avisar: bool = True) -> None:
@@ -324,22 +377,26 @@ async def liga_lan(app, avisar: bool = True) -> None:
         if avisar:
             print(f"Forja: rede local indisponível — porta {LAN_PORTA}: {e} (tentando de novo)", flush=True)
         return
-    server = uvicorn.Server(uvicorn.Config(_porteiro(app), lifespan="off", log_level="warning", access_log=False))
+    server = uvicorn.Server(uvicorn.Config(_porteiro(app), lifespan="off", log_level="warning", access_log=False,
+                                           ws="websockets"))  # HMR dos sites pelas vagas do túnel
     server.capture_signals = contextlib.nullcontext  # Ctrl+C/SIGTERM são do servidor principal
     task = asyncio.get_running_loop().create_task(server.serve(sockets=[sock]))
     _lan.update(server=server, task=task, host=host)
 
 
-def _proxy_site(porta: int):
+def _proxy_site(porta: int, liberado=None):
     """ASGI: repassa tudo para localhost:<porta> — HTTP e WebSocket (o HMR do Vite) —, com o Host de
-    localhost: o Vite recusa host que não conhece. Só para o IP do celular que usou o token há pouco."""
+    localhost: o Vite recusa host que não conhece. Na LAN, só para o IP do celular que usou o token há pouco;
+    pelo túnel quem confere é o _site_pelo_tunel (cookie), e chega aqui com `liberado` sempre verdadeiro."""
     import httpx
 
     alvo = f"localhost:{porta}"
 
-    def liberado(scope) -> bool:
+    def pelo_ip(scope) -> bool:
         ip = (scope.get("client") or ("", 0))[0]
         return time.time() - _celulares.get(ip, 0) < CELULAR_VALE
+
+    liberado = liberado or pelo_ip
 
     def cabecalhos(scope) -> list[tuple[str, str]]:
         fora = {"host", "connection", "upgrade", "sec-websocket-key", "sec-websocket-version",

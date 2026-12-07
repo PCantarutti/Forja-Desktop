@@ -6,6 +6,12 @@ Por que: a maioria das conexões de casa no Brasil fica atrás de CGNAT, então 
 localhost:LAN_PORTA): só `/api`, com o token do celular exigido em toda requisição. A Cloudflare termina o TLS,
 então o token não trafega aberto na internet.
 
+Sites do agente (`serve_start`, `npm run dev`) saem por VAGAS: `https://<id>-s<n>.<dominio>`, n de 1 a
+LIMITE_SITES. O túnel entrega tudo ao porteiro, que reconhece o Host de uma vaga e repassa ao localhost:<porta>
+daquele site (mobile._site_pelo_tunel), com o token do celular num cookie. A vaga é por instalação e não por
+site: um site novo reaproveita a vaga de um que parou, e o endereço já está propagado no DNS (subdomínio novo dá
+530 "Origin DNS error" por 2–3 minutos). A s1 nasce com o registro; as outras só quando há sites ao mesmo tempo.
+
 Fluxo de registro (uma vez por instalação):
   1. Na 1ª ativação geramos `id` (12 [a-z0-9], vira o subdomínio) e `segredo` (64 hex, prova de dono do id).
   2. `POST <TUNEL_WORKER>/registrar {id, segredo, porta, convite?}`. O Worker (servicos/tunel-worker) é quem tem
@@ -21,8 +27,8 @@ Binário: baixado na 1ª ativação (não empacotado). São ~55 MB que entrariam
 opcional; a versão é fixa e o SHA-256 conferido antes de usar, então o download não traz nada além do que foi
 revisado aqui. Fora do Windows usamos o `cloudflared` do PATH (Docker/Linux: o usuário instala).
 
-Limites: sites que o agente sobe (`serve_start`) não saem pelo túnel (um hostname só, apontado ao porteiro);
-o SSE leva comentário de keep-alive (main._sse) porque a Cloudflare corta conexão ociosa por volta de 100 s.
+Limites: o SSE leva comentário de keep-alive (main._sse) porque a Cloudflare corta conexão ociosa por volta de
+100 s; com as LIMITE_SITES vagas ocupadas por sites vivos, o próximo toma a vaga usada há mais tempo.
 """
 from __future__ import annotations
 
@@ -30,10 +36,13 @@ import hashlib
 import json
 import os
 import secrets
+import re
 import shutil
+import socket
 import subprocess
 import sys
 import threading
+import time
 
 import httpx
 
@@ -47,7 +56,13 @@ CLOUDFLARED_SHA256 = "341deda3db5ec498a0482254d6c38c0b7cf01a30c37bb5dd95d2216d08
 CLOUDFLARED_URL = ("https://github.com/cloudflare/cloudflared/releases/download/"
                    f"{CLOUDFLARED_VERSAO}/cloudflared-windows-amd64.exe")
 
+LIMITE_SITES = 5   # o mesmo LIMITE_SITES do Worker (wrangler.toml)
+
 _proc: subprocess.Popen | None = None
+# Vaga -> porta do site que ela mostra agora, e quando foi aberta pela última vez. Em memória: depois de reiniciar,
+# o celular pede o site de novo (/mobile/expose) e a vaga volta a apontar para ele.
+_vagas: dict[int, int] = {}
+_uso: dict[int, float] = {}
 # O vigia (mobile.vigia_lan) e a troca de modo chamam ligar() em threads: sem trava subiam dois cloudflared.
 _trava = threading.RLock()
 
@@ -61,7 +76,7 @@ def _arquivo():
 
 
 def estado() -> dict:
-    """{id, segredo, url, token, porta, convite} com os segredos já decifrados; {} sem registro."""
+    """{id, segredo, url, token, porta, convite, sites} com os segredos já decifrados; {} sem registro."""
     try:
         d = json.loads(_arquivo().read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -97,9 +112,61 @@ def registrar(porta: int, convite: str = "") -> dict:
         raise PrecisaConvite("Código de convite necessário" if not convite else "Código de convite errado")
     if r.status_code != 200:
         raise RuntimeError(corpo.get("erro") or f"Serviço de túnel respondeu HTTP {r.status_code}")
-    d.update(url=corpo["url"], token=corpo["tunnel_token"], porta=porta, convite=convite)
+    d.update(url=corpo["url"], token=corpo["tunnel_token"], porta=porta, convite=convite, sites=corpo.get("sites") or [])
     _grava(d)
     return d
+
+
+def _vivo(porta: int | None) -> bool:
+    """Alguém escuta em localhost:<porta> (IPv4 ou IPv6: o Vite escuta só em [::1])."""
+    if not porta:
+        return False
+    try:
+        socket.create_connection(("localhost", porta), timeout=0.3).close()
+        return True
+    except OSError:
+        return False
+
+
+def _url_vaga(d: dict, n: int) -> str:
+    return d["url"].replace(f"://{d['id']}.", f"://{d['id']}-s{n}.", 1)
+
+
+def site(porta: int) -> str:
+    """Endereço público do site em localhost:<porta>. Ordem: a vaga que já mostra essa porta; uma vaga criada cujo
+    site parou (o reaproveitamento: endereço já propagado); uma vaga nova no Worker; a usada há mais tempo."""
+    with _trava:
+        d = estado()
+        if not d.get("token"):
+            raise RuntimeError("Túnel não registrado")
+        criadas = d.get("sites") or []
+        n = next((v for v, p in _vagas.items() if p == porta), None)
+        if n is None:
+            n = next((v for v in criadas if not _vivo(_vagas.get(v))), None)
+        if n is None and len(criadas) < LIMITE_SITES:
+            n = next(v for v in range(1, LIMITE_SITES + 1) if v not in criadas)
+            try:
+                r = httpx.post(f"{TUNEL_WORKER}/site", timeout=30, json={"id": d["id"], "segredo": d["segredo"], "n": n})
+            except httpx.HTTPError as e:
+                raise RuntimeError(f"Serviço de túnel fora do ar: {e}") from e
+            corpo = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
+            if r.status_code != 200:
+                raise RuntimeError(corpo.get("erro") or f"Serviço de túnel respondeu HTTP {r.status_code}")
+            d["sites"] = corpo["sites"]
+            _grava(d)
+        if n is None:
+            n = min(criadas, key=lambda v: _uso.get(v, 0))
+        _vagas[n], _uso[n] = porta, time.time()
+        return _url_vaga(d, n)
+
+
+_HOST_VAGA = re.compile(r"^[a-z0-9]{12}-s(\d+)\.")
+
+
+def porta_do_site(host: str) -> int | None:
+    """Porta do site para o Host de uma vaga (`<id>-s<n>.<dominio>`); None se o Host não é de vaga aberta aqui."""
+    m = _HOST_VAGA.match(host)
+    return _vagas.get(int(m.group(1))) if m else None
 
 
 def remover() -> None:
@@ -115,6 +182,7 @@ def remover() -> None:
         if r.status_code != 200:
             raise RuntimeError((r.json() if r.content else {}).get("erro") or f"HTTP {r.status_code}")
     _arquivo().unlink(missing_ok=True)
+    _vagas.clear()
 
 
 def binario() -> str:
@@ -150,18 +218,27 @@ def rodando() -> bool:
 
 
 def ligar(porta: int) -> None:
-    """Sobe o cloudflared (idempotente). Registra antes se ainda não há token ou se a porta mudou. Bloqueante."""
+    """Deixa o túnel em dia (idempotente): renova o registro se a porta mudou ou ele é de antes das vagas, e sobe o
+    cloudflared se está parado. Renovar não derruba nada (o ingress é configuração remota, o cloudflared pega
+    sozinho). Se a renovação falha e já há token, o túnel sobe com ele e o erro sobe depois, para o vigia tentar
+    de novo mais tarde. Bloqueante."""
     with _trava:
-        if rodando():
-            return
-        _sobe(porta)
+        d, erro = estado(), None
+        if not d.get("token") or d.get("porta") != porta or "sites" not in d:
+            try:
+                d = registrar(porta)
+            except RuntimeError as e:
+                if not d.get("token"):
+                    raise
+                erro = e
+        if not rodando():
+            _sobe(d)
+        if erro:
+            raise erro
 
 
-def _sobe(porta: int) -> None:
+def _sobe(d: dict) -> None:
     global _proc
-    d = estado()
-    if not d.get("token") or d.get("porta") != porta:
-        d = registrar(porta)
     exe = binario()
     log = config.DATA_DIR / "logs" / "cloudflared.log"
     log.parent.mkdir(parents=True, exist_ok=True)

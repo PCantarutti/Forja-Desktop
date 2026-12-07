@@ -6,7 +6,8 @@
   "scripts": {
     "deploy": "wrangler deploy",
     "dev": "wrangler dev",
-    "test": "node teste.mjs"
+    "test": "node teste.mjs",
+    "convite": "node scripts/convites.mjs"
   },
   "devDependencies": {
     "wrangler": "4.167.0"

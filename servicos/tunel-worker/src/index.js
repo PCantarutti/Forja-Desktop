@@ -10,22 +10,30 @@
  *
  * Fluxo de registro (POST /registrar, corpo {id, segredo, porta, convite?}):
  *   1. O Forja gera `id` (12 caracteres [a-z0-9]) e `segredo` (64 hex) na 1ª vez e guarda no PC.
- *   2. Sem registro no KV: cria o túnel `forja-<id>` (config_src "cloudflare", configurado pela API) e grava
- *      id → {tunnel_id, slug, hash do segredo}. Com registro: confere o hash e reaproveita o túnel.
- *   3. Sempre (idempotente): regrava o ingress `https://<id>.<DOMINIO>` → `http://localhost:<porta>` (a porta
- *      do porteiro do celular pode mudar, ex. instância de validação em 47812) e garante o CNAME com proxy
- *      para `<tunnel_id>.cfargotunnel.com`.
- *   4. Devolve {url, tunnel_token}.
- * DELETE /registro, corpo {id, segredo}: apaga conexões, túnel, CNAME e a chave no KV.
+ *   2. Sem registro no KV: exige um convite válido, cria o túnel `forja-<id>` (config_src "cloudflare",
+ *      configurado pela API) e grava id → {tunnel_id, slug, hash do segredo, convite, sites}. Com registro:
+ *      confere o hash e reaproveita o túnel.
+ *   3. Sempre (idempotente): regrava o ingress, uma regra só, tudo → `http://localhost:<porta>` (o porteiro do
+ *      celular, que separa a API dos sites pelo Host) e garante os CNAMEs com proxy para
+ *      `<tunnel_id>.cfargotunnel.com`: o da API e os das vagas de site já criadas (a `s1` nasce no registro).
+ *   4. Devolve {url, tunnel_token, sites}.
+ * POST /site, corpo {id, segredo, n}: cria a vaga de site n (CNAME `<id>-s<n>`), até LIMITE_SITES por instalação.
+ *   As vagas não são apagadas quando o site para: o PC aponta a vaga livre para o próximo site e o endereço já
+ *   está propagado (subdomínio novo dá 530 "Origin DNS error" nos primeiros minutos).
+ * DELETE /registro, corpo {id, segredo}: apaga conexões, túnel, CNAMEs e a chave no KV.
+ *
+ * Convites (um por pessoa): chave `convite:<codigo>` no KV → {nome, criado}. Instalação nova só registra com um
+ * código que exista; o registro guarda o código. Revogar = apagar a chave (scripts/convites.mjs): a pessoa não
+ * registra instalação nova nem cria vaga, e o túnel dela deixa de ser renovado (o que já roda segue até ser
+ * removido no painel). Registros de antes dos convites (sem código) continuam valendo.
  *
  * Limites:
- *   - Subdomínio de um nível só (`<id>.dominio`): o certificado universal gratuito cobre `*.dominio`, não
- *     `*.x.dominio`.
- *   - A conta gratuita tem teto de túneis e a zona tem teto de registros DNS (ver README); quem passa disso
- *     recebe o erro da API da Cloudflare repassado.
- *   - Abuso: limite por IP (KV, janela de 1 hora, LIMITE_POR_HORA) e código de convite opcional (CONVITE). O KV
- *     é eventualmente consistente: o limite é aproximado, suficiente para barrar script, não um atacante
- *     distribuído. Quem tem o convite cria túneis à vontade dentro do limite.
+ *   - Subdomínio de um nível só (`<id>.dominio`, `<id>-s1.dominio`): o certificado universal gratuito cobre
+ *     `*.dominio`, não `*.x.dominio`.
+ *   - A conta gratuita tem teto de túneis e a zona tem teto de registros DNS (ver README): cada instalação usa
+ *     1 túnel e 1 + vagas CNAMEs. Quem passa do teto recebe o erro da API da Cloudflare repassado.
+ *   - Abuso: limite por IP (KV, janela de 1 hora, LIMITE_POR_HORA) e convite. O KV é eventualmente consistente:
+ *     o limite é aproximado, suficiente para barrar script, não um atacante distribuído.
  *   - O Worker não vê o tráfego do celular: ele só cria e apaga. O PC autentica o celular pelo token dele.
  */
 
@@ -86,14 +94,30 @@ async function entrada(env, req) {
   return { b, reg };
 }
 
+/** 403 "convite" quando o código não existe (nunca existiu ou foi revogado). A busca é pela chave exata no KV. */
+async function exigeConvite(env, codigo) {
+  if (!codigo || !(await env.REGISTROS.get(`convite:${String(codigo).toLowerCase()}`))) throw new Erro(403, "convite");
+}
+
 async function cnameDe(env, nome) {
   const r = await cf(env, "GET", `/zones/${env.ZONE_ID}/dns_records?type=CNAME&name=${encodeURIComponent(nome)}`);
   return r[0] || null;
 }
 
+/** CNAME com proxy para o túnel; só cria ou corrige os que têm a MARCA (409 se o nome já é de outra pessoa). */
+async function garanteCname(env, host, alvo) {
+  const dns = await cnameDe(env, host);
+  if (dns && dns.comment !== MARCA) throw new Erro(409, `${host} já existe na zona e não é do Forja`);
+  if (!dns) await cf(env, "POST", `/zones/${env.ZONE_ID}/dns_records`, { type: "CNAME", name: host, content: alvo, proxied: true, comment: MARCA });
+  else if (dns.content !== alvo || !dns.proxied) await cf(env, "PATCH", `/zones/${env.ZONE_ID}/dns_records/${dns.id}`, { content: alvo, proxied: true });
+}
+
+const hostDe = (env, reg, n) => `${reg.slug}${n ? `-s${n}` : ""}.${env.DOMINIO}`;
+
 async function registrar(env, req) {
   const { b, reg: antigo } = await entrada(env, req);
-  if (env.CONVITE && !iguais(String(b.convite || ""), env.CONVITE)) throw new Erro(403, "convite");
+  if (!antigo) await exigeConvite(env, b.convite);
+  else if (antigo.convite) await exigeConvite(env, antigo.convite); // revogado: não renova
   const porta = Number(b.porta);
   if (!Number.isInteger(porta) || porta < 1 || porta > 65535) throw new Erro(400, "porta inválida");
   const conta = `/accounts/${env.ACCOUNT_ID}/cfd_tunnel`;
@@ -103,29 +127,46 @@ async function registrar(env, req) {
     const nome = `forja-${b.id}`;
     const [existente] = await cf(env, "GET", `${conta}?name=${nome}&is_deleted=false`);
     const t = existente || await cf(env, "POST", conta, { name: nome, config_src: "cloudflare" });
-    reg = { tunnel_id: t.id, slug: b.id, hash: await hash(b.segredo), criado: new Date().toISOString() };
+    reg = { tunnel_id: t.id, slug: b.id, hash: await hash(b.segredo), convite: String(b.convite).toLowerCase(),
+            criado: new Date().toISOString() };
+  }
+  if (!reg.sites) {   // registro de antes das vagas também ganha a s1
+    reg.sites = [1];
     await env.REGISTROS.put(`id:${b.id}`, JSON.stringify(reg));
   }
-  const host = `${reg.slug}.${env.DOMINIO}`;
   await cf(env, "PUT", `${conta}/${reg.tunnel_id}/configurations`, {
-    // localhost e não 127.0.0.1: o cloudflared roda no próprio PC do Forja, ao lado do porteiro.
-    config: { ingress: [{ hostname: host, service: `http://localhost:${porta}` }, { service: "http_status:404" }] },
+    // Uma regra só, sem hostname: a API e todas as vagas de site chegam ao porteiro (localhost, o cloudflared roda
+    // no próprio PC), que escolhe pelo Host. Só os CNAMEs deste registro apontam para este túnel.
+    config: { ingress: [{ service: `http://localhost:${porta}` }] },
   });
   const alvo = `${reg.tunnel_id}.cfargotunnel.com`;
-  const dns = await cnameDe(env, host);
-  if (dns && dns.comment !== MARCA) throw new Erro(409, `${host} já existe na zona e não é do Forja`);
-  if (!dns) await cf(env, "POST", `/zones/${env.ZONE_ID}/dns_records`, { type: "CNAME", name: host, content: alvo, proxied: true, comment: MARCA });
-  else if (dns.content !== alvo || !dns.proxied) await cf(env, "PATCH", `/zones/${env.ZONE_ID}/dns_records/${dns.id}`, { content: alvo, proxied: true });
+  for (const n of [0, ...reg.sites]) await garanteCname(env, hostDe(env, reg, n), alvo);
   const token = await cf(env, "GET", `${conta}/${reg.tunnel_id}/token`);
-  return json({ url: `https://${host}`, tunnel_token: token });
+  return json({ url: `https://${hostDe(env, reg, 0)}`, tunnel_token: token, sites: reg.sites });
+}
+
+async function site(env, req) {
+  const { b, reg } = await entrada(env, req);
+  if (!reg) throw new Erro(404, "Instalação não registrada");
+  if (reg.convite) await exigeConvite(env, reg.convite);
+  const n = Number(b.n), limite = Number(env.LIMITE_SITES || 5);
+  if (!Number.isInteger(n) || n < 1 || n > limite) throw new Erro(400, `vaga deve ser de 1 a ${limite}`);
+  await garanteCname(env, hostDe(env, reg, n), `${reg.tunnel_id}.cfargotunnel.com`);
+  if (!reg.sites.includes(n)) {
+    reg.sites.push(n);
+    await env.REGISTROS.put(`id:${b.id}`, JSON.stringify(reg));
+  }
+  return json({ url: `https://${hostDe(env, reg, n)}`, sites: reg.sites });
 }
 
 async function remover(env, req) {
   const { b, reg } = await entrada(env, req);
   if (!reg) return json({ ok: true }); // nada a apagar: idempotente
   const conta = `/accounts/${env.ACCOUNT_ID}/cfd_tunnel/${reg.tunnel_id}`;
-  const dns = await cnameDe(env, `${reg.slug}.${env.DOMINIO}`);
-  if (dns && dns.comment === MARCA) await cf(env, "DELETE", `/zones/${env.ZONE_ID}/dns_records/${dns.id}`);
+  for (const n of [0, ...(reg.sites || [])]) {
+    const dns = await cnameDe(env, hostDe(env, reg, n));
+    if (dns && dns.comment === MARCA) await cf(env, "DELETE", `/zones/${env.ZONE_ID}/dns_records/${dns.id}`);
+  }
   // O túnel com o cloudflared ainda ligado não apaga: derruba as conexões antes.
   await cf(env, "DELETE", `${conta}/connections`).catch(() => {});
   await cf(env, "DELETE", conta).catch((e) => { if (!/not found|1003/i.test(e.message)) throw e; });
@@ -138,6 +179,7 @@ export default {
     const { pathname } = new URL(req.url);
     try {
       if (req.method === "POST" && pathname === "/registrar") { await limita(env, req); return await registrar(env, req); }
+      if (req.method === "POST" && pathname === "/site") { await limita(env, req); return await site(env, req); }
       if (req.method === "DELETE" && pathname === "/registro") { await limita(env, req); return await remover(env, req); }
       // token_configurado: diagnóstico da implantação (o secret existe e não é vazio), sem expor nada dele
       if (req.method === "GET" && pathname === "/") return json({ servico: "forja-tunel", ok: true, token_configurado: !!(env.CF_API_TOKEN || "").trim() });
