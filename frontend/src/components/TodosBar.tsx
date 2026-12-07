@@ -7,7 +7,7 @@ import { ChevronDown } from "./icons";
  * um item por linha, o estado no ícone. Durante o turno fica aberta; terminado o turno, `recolhivel` a fecha
  * numa linha com o resumo, que abre de novo no clique. Um prompt novo a tira da tela (App.planoDoChat).
  */
-export default function TodosBar({ tasks, recolhivel }: { tasks: Task[]; recolhivel?: boolean }) {
+export default function TodosBar({ tasks, recolhivel, vivo }: { tasks: Task[]; recolhivel?: boolean; vivo?: boolean }) {
   const [aberta, setAberta] = useState(false);
   if (!tasks.length) return null;
   const feitas = tasks.filter((t) => t.status === "done").length;
@@ -15,7 +15,7 @@ export default function TodosBar({ tasks, recolhivel }: { tasks: Task[]; recolhi
     <ul className="space-y-2">
       {tasks.map((t, i) => (
         <li key={i} className="flex items-start gap-2.5 text-[14px] leading-snug">
-          <Icone status={t.status} />
+          <Icone status={t.status} vivo={vivo} />
           <span className={t.status === "doing" ? "text-fg" : t.status === "done" ? "text-muted line-through decoration-muted/40" : "text-muted"}>
             {t.text}
           </span>
@@ -38,7 +38,9 @@ export default function TodosBar({ tasks, recolhivel }: { tasks: Task[]; recolhi
   );
 }
 
-function Icone({ status }: { status: Task["status"] }) {
+/** Em andamento: spinner girando enquanto a resposta roda; parada (turno interrompido, terminou sem fechar a
+ * tarefa, modelo descarregado), os 3 pontinhos de "em espera". */
+function Icone({ status, vivo }: { status: Task["status"]; vivo?: boolean }) {
   const base = "mt-[2px] size-4 shrink-0";
   if (status === "done")
     return (
@@ -48,9 +50,16 @@ function Icone({ status }: { status: Task["status"] }) {
         <path d="M5 8.2l2 2 4-4.4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
     );
+  if (status === "doing" && vivo)
+    return (
+      <svg viewBox="0 0 16 16" className={`${base} animate-spin text-sky-400`} aria-label="em andamento">
+        <circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" strokeOpacity=".25" strokeWidth="1.6" />
+        <path d="M8 1.5a6.5 6.5 0 0 1 6.5 6.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+      </svg>
+    );
   if (status === "doing")
     return (
-      <svg viewBox="0 0 16 16" className={`${base} text-fg`} aria-label="em andamento">
+      <svg viewBox="0 0 16 16" className={`${base} text-fg`} aria-label="em espera">
         <circle cx="8" cy="8" r="7" fill="none" stroke="currentColor" strokeWidth="1.3" />
         {[5, 8, 11].map((x) => <circle key={x} cx={x} cy="8" r="1" fill="currentColor" />)}
       </svg>

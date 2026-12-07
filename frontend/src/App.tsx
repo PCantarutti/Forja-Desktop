@@ -1881,7 +1881,7 @@ export default function App() {
                 )}
               </div>
             )}
-            {proprio && !so && <TodosBar key={msgs[lu]?.id} tasks={planoDoChat} recolhivel={!vivo} />}
+            {proprio && !so && <TodosBar key={msgs[lu]?.id} tasks={planoDoChat} recolhivel={!vivo} vivo={vivo} />}
             {o.status && !o.draft && <div className="my-4 animate-pulse text-sm text-muted">{o.status}</div>}
             {o.stats && (
               <div className="my-3">
