@@ -63,6 +63,54 @@ def test_pedido_so_de_leitura_nao_recebe(monkeypatch, tmp_path):
     assert _roda(monkeypatch, tmp_path, [ler, ler, ler, ler]) == []
 
 
+def _lembretes_parada(monkeypatch, pasta, roteiro):
+    """Os lembretes de lista parada (o outro filtro, _roda, pega só o de lista que não existe)."""
+    async def none(*a):
+        return None
+
+    passo = {"n": 0}
+
+    async def fake_stream(provider, model, messages, tools, num_ctx, effort=None, **kw):
+        i = passo["n"]
+        passo["n"] += 1
+        if i < len(roteiro):
+            yield "done", {"tool_calls": [{"id": f"c{i}", **roteiro[i]}]}
+        else:
+            yield "content", "Pronto."
+            yield "done", {"tool_calls": []}
+
+    monkeypatch.setattr(llm, "chat_stream", fake_stream)
+    monkeypatch.setattr(llm, "context_limit", none)
+    monkeypatch.setattr(llm, "capabilities", none)
+
+    async def cena():
+        conv = _conv(pasta)
+        run = agent.Run(conv)
+        req = agent.RunRequest(content="faça", provider="lmstudio", model="m", mode="agent", permission="bypass")
+        return [ev async for ev in agent.run_agent(conv, req, run)]
+
+    return [e["message"]["content"] for e in asyncio.run(cena())
+            if e["type"] == "event" and e["message"]["meta"].get("kind") == "nudge"
+            and "não é atualizada" in e["message"]["content"]]
+
+
+def _lista(*status):
+    return {"name": "update_tasks", "arguments": {"tasks": [{"text": f"passo {i}", "status": s}
+                                                          for i, s in enumerate(status, 1)]}}
+
+
+def test_lista_esquecida_recebe_lembrete_com_o_item_em_andamento(monkeypatch, tmp_path):
+    escritas = [_escreve(f"{n}.txt") for n in "abcdefg"]
+    lembretes = _lembretes_parada(monkeypatch, tmp_path, [_lista("doing", "pending", "pending"), *escritas])
+    assert len(lembretes) == 1 and "'passo 1' em andamento" in lembretes[0] and "3 itens abertos" in lembretes[0]
+
+
+def test_lista_atualizada_no_caminho_nao_recebe(monkeypatch, tmp_path):
+    roteiro = [_lista("doing", "pending"), _escreve("a.txt"), _escreve("b.txt"), _escreve("c.txt"),
+               _lista("done", "doing"), _escreve("d.txt"), _escreve("e.txt"), _escreve("f.txt"), _lista("done", "done")]
+    assert _lembretes_parada(monkeypatch, tmp_path, roteiro) == []
+
+
 def test_pedido_que_ja_criou_a_lista_nao_recebe(monkeypatch, tmp_path):
     lista = {"name": "update_tasks", "arguments": {"tasks": [{"text": "a", "status": "doing"}, {"text": "b"}, {"text": "c"}]}}
     assert _roda(monkeypatch, tmp_path, [lista, _escreve("a.txt"), _escreve("b.txt"), _escreve("c.txt")]) == []

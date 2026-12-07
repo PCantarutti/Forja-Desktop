@@ -40,7 +40,8 @@ def _props(nome: str) -> dict | None:
 
 LEITURAS = frozenset({"read_file", "grep", "glob", "list_dir", "tree", "ast", "imports", "code_search", "lsp"})
 LIMITE_LEITURAS = 8  # leituras seguidas antes da dica do explore
-LIMITE_SEM_LISTA = 2  # chamadas num pedido que alterou algo, sem lista, antes do lembrete (com 3 a lista de um pedido de 3 passos nascia toda concluída)
+LIMITE_LISTA_PARADA = 5  # chamadas sem update_tasks, com item aberto na lista, antes do lembrete de atualizar
+LIMITE_SEM_LISTA = 2  #chamadas num pedido que alterou algo, sem lista, antes do lembrete (com 3 a lista de um pedido de 3 passos nascia toda concluída)
 
 
 def _mutante(nome: str) -> bool:
@@ -199,6 +200,7 @@ class Run:
         self.tasks: list[dict] = []     # lista de tarefas do agente (update_tasks), estado mais recente
         self.chamadas = 0                # chamadas de ferramenta nesta execução (lembrete da lista de tarefas)
         self.alterou = False             # alguma delas mudou algo (arquivo, comando)
+        self.desde_lista = 0             # chamadas desde a última update_tasks (lembrete de lista parada)
         self.leituras = 0                # leituras seguidas sem escrever (dica do explore)
         self.nudged: set[str] = set()   # já levaram o freio do esforço extremo (um aviso cada): caminhos
                                        # de arquivo e "delegate_task" para a delegação rasa
@@ -1971,6 +1973,21 @@ async def run_agent(conv_id: int, req: RunRequest, run: Run) -> AsyncIterator[di
                          "update_tasks agora com a lista completa (o que já fez como done, o passo atual como doing, o "
                          "resto como pending) e mantenha-a atualizada até o fim. O usuário acompanha por ela.",
                          to_model=True)
+        # Lista criada e esquecida: o Qwen4 montou 7 itens, trabalhou 40 min e a lista seguia no 1º (2026-12-07).
+        # Lembrete a cada LIMITE_LISTA_PARADA chamadas sem update_tasks enquanto há item aberto.
+        if any(c["name"] == "update_tasks" for c in calls):
+            run.desde_lista = 0
+        else:
+            run.desde_lista += sum(1 for c in calls if c["name"] != "ask_user")
+        abertas = [t for t in run.tasks if t.get("status") != "done"]
+        if (agent and not maestro_mode and abertas and run.desde_lista >= LIMITE_LISTA_PARADA and not aviso_loop
+                and any(t.name == "update_tasks" for t in current_tools())):
+            run.desde_lista = 0
+            atual = next((t["text"] for t in run.tasks if t.get("status") == "doing"), abertas[0]["text"])
+            yield _event(conv_id, "nudge", f"A lista de tarefas não é atualizada há {LIMITE_LISTA_PARADA}+ chamadas e "
+                         f"ainda mostra '{atual}' em andamento ({len(abertas)} itens abertos). Se já terminou algum, chame "
+                         "update_tasks agora com a lista completa: done no que acabou, doing no que está fazendo. O "
+                         "usuário acompanha o progresso por ela.", to_model=True)
         if run.permission != mode_at_start:  # plano aprovado ou modo trocado: o conjunto de ferramentas muda
             yield _event(conv_id, "info", run.mode_note or
                          f"Modo de permissão: {MODE_LABEL.get(run.permission, run.permission)}.")
