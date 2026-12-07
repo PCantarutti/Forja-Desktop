@@ -152,6 +152,7 @@ def load() -> dict:
     # Slot de subagente novo chegando em banco antigo: a linha salva substitui a chave inteira, e sem
     # os slots que faltam a tela de Subagentes quebra ao ler o que não existe.
     values["subagents"] = {**ENV_DEFAULTS["subagents"], **(values["subagents"] or {})}
+    _sem_orfaos(values)  # banco que já ficou com órfão (provedor apagado antes desta correção): lê já limpo
     return values
 
 
@@ -396,12 +397,39 @@ def validate(patch: dict, current: dict) -> dict:
     return values
 
 
+def _sem_orfaos(values: dict) -> dict:
+    """Provedor apagado (ou renomeado): quem apontava para ele fica sem modelo, em vez de apontar para o nada.
+    Antes os slots dos subagentes seguiam em "ollama-cloudsg2" depois de o Pedro apagá-lo, e o primeiro explore
+    derrubava o turno (conversa 303, 2026-12-07). Altera `values` e devolve as chaves que mudaram, para gravar."""
+    existem = {p["id"] for p in values["providers"]} | {"local"}
+    mudou: dict = {}
+    vazio = {"provider": "", "model": ""}
+    subs = dict(values.get("subagents") or {})
+    for slot, spec in subs.items():
+        if (spec or {}).get("provider") and spec["provider"] not in existem:
+            subs[slot] = dict(vazio)
+            mudou["subagents"] = subs
+    for key in ("maestro_model", "maestro_visual"):
+        spec = values.get(key) or {}
+        if spec.get("provider") and spec["provider"] not in existem:
+            mudou[key] = dict(vazio)
+    esps = [dict(e) for e in values.get("worker_especialidades") or []]
+    for e in esps:
+        if e.get("provider") and e["provider"] not in existem:
+            e.update(vazio)
+            mudou["worker_especialidades"] = esps
+    values.update(mudou)
+    return mudou
+
+
 def update(patch: dict) -> dict:
     from . import segredo, servico
     if "providers" in patch and servico.eh_servico() and segredo.falhou:
         raise SettingsError("O Forja está rodando sem login e não consegue abrir as chaves guardadas. Feche e abra o "
                             "Forja depois de entrar na conta para mudar os provedores (senão as chaves seriam apagadas).")
     values = validate(patch, load())
+    if "providers" in patch:
+        patch = {**patch, **_sem_orfaos(values)}
     with db.session() as s:
         for key in patch:
             valor = values[key]

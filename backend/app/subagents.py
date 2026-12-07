@@ -899,6 +899,14 @@ async def run(conv_id: int, call: dict, req, run_obj, out: dict,
     try:
         async for ev in _run(conv_id, call, req, run_obj, out, run_call, structured, ao_registrar, retomar):
             yield ev
+    except llm.LLMError as e:
+        # Modelo do nível inválido (provedor apagado ou renomeado, modelo que sumiu): a chamada falha e o agente
+        # segue. Antes o erro subia e derrubava o turno inteiro com "Erro interno" (conversa 303, explore com
+        # os slots apontando para um provedor que não existia mais).
+        nivel = str(call["arguments"].get("level") or "rapido")
+        out.update(status="erro", text=f"O subagente não rodou: {e}. O modelo do nível '{nivel}' precisa ser "
+                                       "corrigido em Configurações › Subagentes. Enquanto isso, faça você mesmo "
+                                       "(leia com read_file, grep e ast).")
     finally:
         ATIVAS.pop(call["id"], None)
         if (s := RESERVAS.pop(call["id"], None)) is not None:

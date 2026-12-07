@@ -65,6 +65,34 @@ def test_provider_api_key_is_kept_and_never_returned():
     assert config.PROVIDERS["openrouter"]["api_key"] == ""
 
 
+def test_apagar_provedor_limpa_quem_apontava_para_ele():
+    """Conversa 303: o Pedro apagou "ollama-cloudsg2" e os slots seguiram nele; o 1º explore derrubou o turno."""
+    def prov(pid):
+        return {"id": pid, "name": pid, "type": "openai", "url": "https://x.example/v1"}
+    settings.update({"providers": [prov("nuvem-a"), prov("nuvem-b")]})
+    settings.update({"subagents": {"rapido": {"provider": "nuvem-a", "model": "m1"},
+                                   "capaz": {"provider": "nuvem-b", "model": "m2"}},
+                     "maestro_model": {"provider": "nuvem-a", "model": "m3"}})
+    settings.update({"providers": [prov("nuvem-b")]})  # apagou nuvem-a
+    assert config.SUBAGENTS["rapido"] == {"provider": "", "model": ""}
+    assert config.SUBAGENTS["capaz"] == {"provider": "nuvem-b", "model": "m2"}  # o que existe fica
+    pub = settings.public()
+    assert pub["subagents"]["rapido"]["provider"] == "" and pub["maestro_model"]["provider"] == ""
+    settings.apply()  # gravado no banco, não só na memória
+    assert config.SUBAGENTS["rapido"]["provider"] == ""
+
+
+def test_banco_que_ja_ficou_com_orfao_le_limpo():
+    """Provedor apagado antes da correção: o banco guarda o slot apontando para ele, e a leitura já o ignora."""
+    from app import db
+    settings.update({"providers": [{"id": "fica", "name": "F", "type": "openai", "url": "https://x.example/v1"}]})
+    with db.session() as s:  # o estado da conversa 303, gravado direto como o banco antigo tinha
+        s.merge(db.AppSetting(key="subagents", value={"rapido": {"provider": "sumiu", "model": "m"}}))
+        s.commit()
+    settings.apply()
+    assert config.SUBAGENTS["rapido"] == {"provider": "", "model": ""}
+
+
 def test_api_key_becomes_authorization_header():
     from app import llm
     settings.update({"providers": [{"id": "x", "name": "X", "type": "openai", "url": "https://api.x.com/v1",
