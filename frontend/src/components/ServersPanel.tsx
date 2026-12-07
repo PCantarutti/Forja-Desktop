@@ -176,7 +176,7 @@ export default function ServersPanel(props: {
         aberto={aberto === s.name}
         onToggle={() => setAberto(aberto === s.name ? null : s.name)}
         titulo={s.name}
-        sub={`Processo · ${estado}${s.pid ? ` · pid ${s.pid}` : ""}`}
+        sub={`${s.conversa ? `${s.conversa} · ` : ""}Processo · ${estado}${s.pid ? ` · pid ${s.pid}` : ""}`}
         ponto={<span className={`shrink-0 ${concluido ? "text-faint" : "text-emerald-400"}`}>{concluido ? "○" : "●"}</span>}
         acao={s.alive && !s.error ? parar(() => stop(s.name), "Encerrar este processo") : undefined}
       >

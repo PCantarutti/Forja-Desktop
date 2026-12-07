@@ -145,6 +145,7 @@ export type SubagentActive = {
 
 export type ServerInfo = {
   name: string;
+  conversa?: string; // título da conversa que subiu o processo (o nome sozinho não diz de onde veio)
   pid?: number;
   alive: boolean;
   exit_code?: number | null;

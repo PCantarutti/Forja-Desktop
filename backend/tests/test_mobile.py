@@ -151,3 +151,18 @@ def test_no_maestro_so_avisa_fim_e_aprovacao(monkeypatch):
 
     asyncio.run(cena())
     assert [m["data"]["titulo"] for m in enviados] == ["Worker pede aprovação", "Aprovação pendente", "Maestro terminou"]
+
+
+def test_servers_trazem_o_titulo_da_conversa(isolado, monkeypatch):
+    """Aba Instâncias (PC e celular): o nome "teste-conversa-301" não diz de onde o processo veio."""
+    from app import shell
+    with TestClient(app) as c:
+        h = {"X-Forja-Token": "do-electron"}
+        conv = c.post("/api/conversations", json={"title": "Site da padaria", "kind": "agent"}, headers=h).json()["id"]
+        c.patch(f"/api/conversations/{conv}", json={"title": "Site da padaria"}, headers=h)
+        monkeypatch.setattr(shell, "list_servers", lambda: [
+            {"name": f"teste-conversa-{conv}", "alive": True, "url": "http://localhost:1", "conv": str(conv)},
+            {"name": "solto", "alive": True, "url": "", "conv": ""}])
+        monkeypatch.setattr(shell, "servidores_detectados", lambda: [])
+        sv = c.get("/api/servers", headers=h).json()["servers"]
+    assert sv[0]["conversa"] == "Site da padaria" and "conversa" not in sv[1]

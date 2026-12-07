@@ -398,6 +398,15 @@ async def get_servers():
     """Servidores iniciados por serve_start nesta sessão, e os de desenvolvimento que o Forja não subiu
     (Terminal, fora do app) — estes só para o painel Navegador abrir."""
     servers = await asyncio.to_thread(shell.list_servers)
+    # Título da conversa dona de cada processo: o nome sozinho ("teste-conversa-301", "dev") não diz de onde veio.
+    ids = {int(s["conv"]) for s in servers if str(s.get("conv") or "").isdigit()}
+    if ids:
+        with db.session() as sess:
+            titulos = dict(sess.execute(select(db.Conversation.id, db.Conversation.title)
+                                        .where(db.Conversation.id.in_(ids))).all())
+        for s in servers:
+            if str(s.get("conv") or "").isdigit():
+                s["conversa"] = titulos.get(int(s["conv"])) or ""
     nossas = {s["url"].rsplit(":", 1)[-1].split("/")[0] for s in servers if s.get("url")}
     detectados = [d for d in await asyncio.to_thread(shell.servidores_detectados) if str(d["port"]) not in nossas]
     return {"servers": servers, "detectados": detectados, "environment": native.describe()}
