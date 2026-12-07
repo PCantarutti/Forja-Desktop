@@ -256,15 +256,16 @@ def test_session_note_encerra_a_funcionalidade_validada(projeto):
     assert not taskdb.validando(conv)
 
 
-def test_nao_encerra_sem_validar_e_nao_grava_nota(projeto):
-    """Comando rodado ANTES da funcionalidade entrar em validação não conta."""
+def test_nao_encerra_sem_validar_mas_grava_nota(projeto):
+    """Comando rodado ANTES da funcionalidade entrar em validação não conta. A nota é gravada
+    mesmo assim: a passagem para a próxima conversa não se perde só porque a entrega não fecha."""
     root, conv = projeto
     _maestro_rodou(conv)
     taskdb.create_feature(conv, "Auth", "", [{"title": "A", "contract": {"goal": "a", "verify_command": "pytest -q"}}])
     _conclui("TASK-001", conv)
-    with pytest.raises(ToolError, match="ainda não foi validada.*`pytest -q`"):
+    with pytest.raises(ToolError, match="Nota gravada.*NÃO foi encerrada.*ainda não foi validada.*`pytest -q`"):
         projstate.SESSION_NOTE.handler(None, {"objective": "x"})
-    assert projstate.latest(root) is None
+    assert projstate.latest(root) is not None
     assert taskdb.board(conv)["features"][0]["status"] == "validating"
 
 

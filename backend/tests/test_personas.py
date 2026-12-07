@@ -55,6 +55,6 @@ def test_persona_restricts_tools_and_appends_its_prompt(tmp_path, monkeypatch):
     nomes = [t.name for t in tools]
     assert "read_file" in nomes and "edit_file" not in nomes and "run_command" not in nomes
     assert nomes == [s["function"]["name"] for s in schemas]
-    assert "ask_user" in nomes  # perguntar ao usuário existe em qualquer modo, persona não tira
+    assert "ask_user" not in nomes  # subagente nunca fala com o usuário (_run_call recusa): fora do esquema
     assert "Não edite nada" in system["content"] and "revisor" in system["content"]
     assert "edit_file" not in system["content"]  # ferramenta fora da persona nem aparece nas regras
