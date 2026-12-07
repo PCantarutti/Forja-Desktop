@@ -129,6 +129,7 @@ class Session:
         self.file_chooser = None  # a página pediu um arquivo; a UI oferece o upload
         self.markers: dict[int, str] = {}  # id(page) -> marcador (modo nativo)
         self._nocache: dict[int, object] = {}  # id(page) -> sessão CDP que mantém o cache desligado
+        self.ponteiro: tuple | None = None  # (x, y, rótulo) do ponteiro da IA na aba ativa; None = escondido
 
     def touch(self) -> None:
         self.last_used = time.monotonic()
@@ -729,12 +730,15 @@ async def navigate(_root: Path, args: dict) -> str:
     page = await s.ensure()
     before = len(s.logs)
     await s._goto(page, url)
+    await _reaponta(s, page, f"Abrindo {urlparse(url).netloc}")
     errs = [l for l in list(s.logs)[before:] if erro_de_console(l)]
     return f"{await _summary(page)}\nErros de console desde o load: {len(errs)}\nChame browser_read para ver a página."
 
 
 async def read(_root: Path, args: dict) -> str:
-    page = await current().ensure()
+    s = current()
+    page = await s.ensure()
+    await _reaponta(s, page, "Procurando na página")
     selector = (args.get("selector") or "").strip()
     loc = _locator(page, selector) if selector else page.locator("body")
     try:
@@ -807,6 +811,74 @@ async def _tag(loc) -> str:
         return ""
 
 
+# Ponteiro da IA: seta + balão no último ponto em que o agente agiu, como o "Procurando na página" do
+# Claude Desktop. Desenhado DENTRO da página (a view nativa fica por cima da UI React, nada da UI
+# aparece sobre ela). `aria-hidden` o tira do browser_read; `pointer-events:none` não rouba clique;
+# o SEM_BARRA o esconde do print. Some no fim do turno (`esconder_ponteiro`, chamado pelo Run).
+PONTEIRO = """([x, y, rotulo, fundo, texto]) => {
+  let h = document.getElementById('forja-ponteiro');
+  if (!h) {
+    h = document.createElement('div'); h.id = 'forja-ponteiro'; h.setAttribute('aria-hidden', 'true');
+    h.style.cssText = 'position:fixed;left:0;top:0;z-index:2147483647;pointer-events:none;transition:transform .25s ease';
+    const r = h.attachShadow({mode: 'closed'});
+    r.innerHTML = '<svg width="22" height="26" viewBox="0 0 22 26" style="display:block;filter:drop-shadow(0 1px 2px rgba(0,0,0,.4))">'
+      + '<path d="M2 2 L2 21 L7 16.5 L10.5 24 L14 22.5 L10.5 15 L17.5 15 Z" fill="#111" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></svg>'
+      + '<span style="position:absolute;left:16px;top:22px;white-space:nowrap;'
+      + 'font:500 12px/1.2 system-ui,sans-serif;padding:4px 9px;border-radius:7px;box-shadow:0 2px 6px rgba(0,0,0,.3)"></span>';
+    h._rotulo = r.querySelector('span');
+    document.documentElement.appendChild(h);
+  }
+  h.style.transform = `translate(${x - 2}px, ${y - 2}px)`;
+  h._rotulo.textContent = rotulo;
+  h._rotulo.style.background = fundo; h._rotulo.style.color = texto;
+  // perto da borda direita o balão vira para a esquerda da seta, senão sai cortado
+  h._rotulo.style.left = x + 16 + h._rotulo.offsetWidth > innerWidth ? `${2 - h._rotulo.offsetWidth}px` : '16px';
+}"""
+NOME_DO_ALVO = """e => { const r = e.getBoundingClientRect();
+  const n = (e.getAttribute('aria-label') || e.innerText || e.value || e.placeholder || e.title || e.alt || '')
+    .replace(/[ \\t\\n\\r]+/g, ' ').trim();
+  return [r.left + r.width / 2, r.top + r.height / 2, n.length > 40 ? n.slice(0, 39) + '…' : n]; }"""
+
+
+COR_PONTEIRO = ["#4f8ff7", "#ffffff"]  # destaque da UI e texto sobre ele; o painel manda o atual
+HEX = re.compile(r"^#[0-9a-fA-F]{3,8}$")
+
+
+def cor_do_ponteiro(fundo: str, texto: str) -> None:
+    """Só hex: o valor vai parar num atributo style dentro da página."""
+    if HEX.match(fundo or "") and HEX.match(texto or ""):
+        COR_PONTEIRO[:] = [fundo, texto]
+
+
+async def _aponta(s: "Session", page, loc, verbo: str) -> None:
+    """Põe o ponteiro sobre o alvo antes da ação. Falhar aqui nunca derruba a ação."""
+    with contextlib.suppress(Exception):
+        await loc.scroll_into_view_if_needed(timeout=ACT_TIMEOUT)  # o clique faria o mesmo; mede já no lugar
+        x, y, nome = await loc.evaluate(NOME_DO_ALVO, timeout=2000)
+        s.ponteiro = (x, y, f"{verbo} {nome}" if nome else verbo)
+        await page.evaluate(PONTEIRO, [*s.ponteiro, *COR_PONTEIRO])
+
+
+async def _reaponta(s: "Session", page, rotulo: str | None = None) -> None:
+    """Redesenha o ponteiro já existente (a página pode ter navegado e levado o overlay junto)."""
+    if s.ponteiro:
+        if rotulo:
+            s.ponteiro = (*s.ponteiro[:2], rotulo)
+        with contextlib.suppress(Exception):
+            await page.evaluate(PONTEIRO, [*s.ponteiro, *COR_PONTEIRO])
+
+
+async def esconder_ponteiro(key: str) -> None:
+    """Fim do turno: o ponteiro some de todas as abas da conversa."""
+    s = MANAGER.sessions.get(str(key))
+    if not s or not s.ponteiro:
+        return
+    s.ponteiro = None
+    for page in list(s.pages):
+        with contextlib.suppress(Exception):
+            await page.evaluate("() => document.getElementById('forja-ponteiro')?.remove()")
+
+
 # <option> não é clicável (fica oculta dentro do <select>): seleciona pelo próprio select, com os eventos
 # que um usuário dispararia. No TaskBoard a Maestro tentou clicar em "Em Andamento" e desistiu.
 SELECIONA_OPCAO = """o => { const s = o.closest('select'); s.value = o.value;
@@ -814,11 +886,13 @@ SELECIONA_OPCAO = """o => { const s = o.closest('select'); s.value = o.value;
 
 
 async def click(_root: Path, args: dict) -> str:
-    page = await current().ensure()
+    s = current()
+    page = await s.ensure()
     selector = args["selector"]
     async with _com_tela(page):
         try:
             loc = _locator(page, selector)
+            await _aponta(s, page, loc, "Clicando em")
             if await _tag(loc) == "OPTION":
                 await loc.evaluate(SELECIONA_OPCAO)
             else:
@@ -826,14 +900,17 @@ async def click(_root: Path, args: dict) -> str:
         except Exception as e:
             raise ToolError(_act_err(selector, e)) from e
         await _settle(page)
+        await _reaponta(s, page)
     return await _summary(page)
 
 
 async def type_text(_root: Path, args: dict) -> str:
-    page = await current().ensure()
+    s = current()
+    page = await s.ensure()
     selector = args["selector"]
     loc = _locator(page, selector)
     async with _com_tela(page):
+        await _aponta(s, page, loc, "Digitando em")
         try:
             if await _tag(loc) == "SELECT":  # fill não serve em <select>: escolhe a opção pelo texto
                 try:
@@ -847,6 +924,7 @@ async def type_text(_root: Path, args: dict) -> str:
         except Exception as e:
             raise ToolError(_act_err(selector, e)) from e
         await _settle(page)
+        await _reaponta(s, page)
     return await _summary(page)
 
 
@@ -916,7 +994,7 @@ def eval_preview(_root: Path, args: dict) -> dict:
 
 SEM_BARRA = """() => { if (document.getElementById('forja-sem-barra')) return;
   const s = document.createElement('style'); s.id = 'forja-sem-barra';
-  s.textContent = 'html,body{scrollbar-width:none!important}html::-webkit-scrollbar,body::-webkit-scrollbar{display:none!important}';
+  s.textContent = '#forja-ponteiro{display:none!important}html,body{scrollbar-width:none!important}html::-webkit-scrollbar,body::-webkit-scrollbar{display:none!important}';
   document.documentElement.appendChild(s); }"""
 
 
@@ -981,7 +1059,9 @@ async def scroll(_root: Path, args: dict) -> str:
     que sobrava era `full_page`, que devolvia uma tira de 5000px e travava o modelo com visão por
     minutos. Com o scroll, cada print continua sendo uma tela de verdade e o modelo desce por ela.
     """
-    page = await current().ensure()
+    s = current()
+    page = await s.ensure()
+    await _reaponta(s, page, "Rolando a página")
     async with _com_tela(page):  # rolar numa aba sem viewport não move nada
         return await _rola(page, args)
 

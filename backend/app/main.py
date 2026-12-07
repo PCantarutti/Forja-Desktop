@@ -28,7 +28,7 @@ from . import (baterias, board, board_auto, checkpoints, convencoes, mcp_servido
                mcp_client, memory, mirror, mobile, native, pesquisa, design, conteudo, conteudo_roteiros, conteudo_producao, conteudo_agenda, servico, servico_instalar, design_html, policy, relatorio, settings, shell, skills, subagents,
                modelctl, projstate, taskdb, terminal, tunel, uploads, workspace)
 from .agent import RUNS, Run, RunRequest, _load, _save, active_run
-from .browser import MANAGER
+from .browser import MANAGER, cor_do_ponteiro
 from .parsing import split_think
 from .tools import REGISTRY, SPILL_DIR, ToolError, esquecer_lidos
 from . import assistente, design_modelos, design_repo, design_revisao, financas, maestro, tts, youtube
@@ -2941,6 +2941,8 @@ class ViewportBody(BaseModel):
     width: int
     height: int
     dpr: float = 1.0  # devicePixelRatio da tela do painel
+    accent: str = ""     # cor de destaque da UI (#rrggbb): o balão do ponteiro da IA usa a mesma
+    accent_fg: str = ""
 
 
 class TabsBody(BaseModel):
@@ -3017,6 +3019,7 @@ async def browser_input(body: InputBody, conv: str = "0"):
 @app.post("/api/browser/viewport")
 async def browser_viewport(body: ViewportBody, conv: str = "0"):
     """O painel da UI redimensionou: as abas do Chromium passam a ter esse tamanho."""
+    cor_do_ponteiro(body.accent, body.accent_fg)
     try:
         await _sess(conv).set_viewport(body.width, body.height, body.dpr)
     except ToolError as e:

@@ -239,3 +239,20 @@ def test_scroll_nao_pula_mais_do_que_o_print_mostra():
     fonte = (pathlib.Path(__file__).resolve().parents[1] / "app" / "browser.py").read_text(encoding="utf-8")
     passo = fonte[fonte.index("tela = min(int(await page.evaluate"):].splitlines()[0]
     assert "ALTURA_MAX_PRINT" in passo and 'PRINT_VIEWPORT["height"]' in passo
+
+
+def test_cor_do_ponteiro_vem_do_painel_e_so_aceita_hex():
+    """O balão do ponteiro da IA usa a cor de destaque que o painel manda junto com o viewport."""
+    from fastapi.testclient import TestClient
+    from app.main import app
+    antes = list(browser.COR_PONTEIRO)
+    try:
+        with TestClient(app) as c:
+            corpo = {"width": 800, "height": 600, "accent": "#a98bf5", "accent_fg": "#130a26"}
+            assert c.post("/api/browser/viewport", params={"conv": "teste-cor"}, json=corpo).status_code == 200
+            assert browser.COR_PONTEIRO == ["#a98bf5", "#130a26"]
+            corpo["accent"] = "red;background:url(x)"  # vai parar num style dentro da página: só hex
+            c.post("/api/browser/viewport", params={"conv": "teste-cor"}, json=corpo)
+            assert browser.COR_PONTEIRO == ["#a98bf5", "#130a26"]
+    finally:
+        browser.COR_PONTEIRO[:] = antes

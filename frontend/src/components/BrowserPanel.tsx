@@ -50,7 +50,12 @@ export default function BrowserPanel(props: { conv: string; onState: (s: Browser
     if (width < 320 || height < 240) return;
     if (wanted.current?.width === width && wanted.current?.height === height) return;
     wanted.current = { width, height };
-    api.post(`/browser/viewport${q}`, { width, height, dpr: window.devicePixelRatio || 1 }).catch(() => {});
+    // A cor de destaque vai junto: o balão do ponteiro da IA, desenhado dentro da página, usa a mesma.
+    const css = getComputedStyle(document.documentElement);
+    api.post(`/browser/viewport${q}`, {
+      width, height, dpr: window.devicePixelRatio || 1,
+      accent: css.getPropertyValue("--accent").trim(), accent_fg: css.getPropertyValue("--accent-fg").trim(),
+    }).catch(() => {});
   }
 
   // Troca de conversa: zera o espelho e assina a sessão dela.
@@ -119,8 +124,11 @@ export default function BrowserPanel(props: { conv: string; onState: (s: Browser
     });
     ro.observe(el);
     syncViewport();
+    const novaCor = () => { wanted.current = null; syncViewport(); }; // trocou o destaque em Aparência
+    window.addEventListener("forja-aparencia", novaCor);
     return () => {
       ro.disconnect();
+      window.removeEventListener("forja-aparencia", novaCor);
       clearTimeout(t);
     };
   }, [conv]);

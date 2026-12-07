@@ -323,6 +323,8 @@ class Run:
                 await self.publish({"type": "done"})
             finally:
                 mirror.write(self.conv_id)  # espelho em Markdown atualizado no fim do turno
+                with contextlib.suppress(Exception):  # a IA parou de usar o navegador: o ponteiro dela some
+                    await browser.esconder_ponteiro(str(self.conv_id))
                 async with self._changed:
                     self.finished = True
                     self._changed.notify_all()
