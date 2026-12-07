@@ -49,8 +49,9 @@ Respostas de erro: `{erro: "..."}`. `403 {erro: "convite"}` = falta o código de
 4. Preencha `ACCOUNT_ID`, `ZONE_ID` e `DOMINIO` no `wrangler.toml`.
 5. `npx wrangler secret put CF_API_TOKEN` (cole o token quando pedir) e, se quiser convite,
    `npx wrangler secret put CONVITE`.
-6. `npx wrangler deploy`. Anote o endereço `https://forja-tunel.<conta>.workers.dev`.
+6. Troque `forja-tunel.druve.com.br` em `routes` (wrangler.toml) por `forja-tunel.<seu-dominio>` e rode
+   `npx wrangler deploy`: o Worker passa a atender nesse subdomínio (a Cloudflare cria o DNS e o certificado).
 7. No Forja, o endereço do Worker é `TUNEL_WORKER` em `backend/app/tunel.py` (ou `FORJA_TUNEL_WORKER` no
    ambiente).
 
-Teste rápido: `curl https://forja-tunel.<conta>.workers.dev/` → `{"servico":"forja-tunel","ok":true}`.
+Teste rápido: `curl https://forja-tunel.<seu-dominio>/` → `{"servico":"forja-tunel","ok":true,"token_configurado":true}`.

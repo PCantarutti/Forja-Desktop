@@ -2,7 +2,10 @@
 name = "forja-tunel"
 main = "src/index.js"
 compatibility_date = "2026-11-01"
-workers_dev = true   # endereço https://forja-tunel.<sua-conta>.workers.dev; o Forja aponta para ele
+# O Forja fala com https://forja-tunel.druve.com.br (domínio próprio: certificado automático, endereço estável).
+# O *.workers.dev fica desligado para haver um endereço só. O nome não colide com os ids ([a-z0-9]{12}, sem hífen).
+workers_dev = false
+routes = [{ pattern = "forja-tunel.druve.com.br", custom_domain = true }]
 
 [vars]
 ACCOUNT_ID = "e5e08cfd0098708e2fb4d7a1597dfd1b"        # Painel da Cloudflare > Visão geral da conta (lado direito)

@@ -40,7 +40,7 @@ import httpx
 from . import config, segredo
 
 # Endereço do Worker de provisionamento (README em servicos/tunel-worker). FORJA_TUNEL_WORKER troca em dev/teste.
-TUNEL_WORKER = (os.getenv("FORJA_TUNEL_WORKER") or "https://forja-tunel.forja-tunel.workers.dev").rstrip("/")
+TUNEL_WORKER = (os.getenv("FORJA_TUNEL_WORKER") or "https://forja-tunel.druve.com.br").rstrip("/")
 # Versão com mais de duas semanas de publicada ao ser fixada; trocar os dois juntos.
 CLOUDFLARED_VERSAO = "2026.11.1"
 CLOUDFLARED_SHA256 = "341deda3db5ec498a0482254d6c38c0b7cf01a30c37bb5dd95d2216d08955e35"
