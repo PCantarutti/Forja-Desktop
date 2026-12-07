@@ -46,7 +46,8 @@ def test_editar_sem_ler_recusa_e_depois_de_ler_passa(ws):
     try:
         with pytest.raises(ToolError, match="ainda não foi lido"):
             run_tool("edit_file", {"path": "src/a.py", "old_str": "a + b", "new_str": "b + a"}, ws)
-        with pytest.raises(ToolError, match="ainda não foi lido"):
+        # write_file: quem chama acha que está criando; a mensagem diz que o arquivo já existe
+        with pytest.raises(ToolError, match="já existe nesta pasta e você não o leu"):
             run_tool("write_file", {"path": "src/a.py", "content": "x"}, ws)
         run_tool("write_file", {"path": "novo.py", "content": "x\n"}, ws)       # arquivo novo: livre
         run_tool("edit_file", {"path": "novo.py", "old_str": "x", "new_str": "y"}, ws)  # quem escreveu leu

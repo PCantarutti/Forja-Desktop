@@ -308,12 +308,19 @@ def marcar_lido(p: Path) -> None:
         lidos[str(p)] = _versao(p)
 
 
-def _observado(root: Path, p: Path) -> None:
-    """Recusa escrever em arquivo existente que não foi lido nesta execução, ou que mudou depois."""
+def _observado(root: Path, p: Path, sobrescrever: bool = False) -> None:
+    """Recusa escrever em arquivo existente que não foi lido nesta conversa, ou que mudou depois.
+
+    `sobrescrever` (write_file): quem chama acha, em geral, que está CRIANDO o arquivo. A mensagem diz que ele já
+    existe — "ainda não foi lido" fazia sentido para quem edita, não para quem cria (2026-12-06, conversa nova
+    na mesma pasta tentando recriar conv.py de outra conversa)."""
     lidos = LIDOS.get()
     if lidos is None or not p.is_file():
         return
     visto = lidos.get(str(p))
+    if visto is None and sobrescrever:
+        raise ToolError(f"'{_rel(root, p)}' já existe nesta pasta e você não o leu: o write_file apagaria o conteúdo "
+                        "dele sem você ver. Leia com read_file antes de sobrescrever, ou escolha outro nome.")
     if visto is None:
         raise ToolError(f"Não dá para alterar '{_rel(root, p)}': o arquivo ainda não foi lido nesta conversa, "
                         "ou a leitura saiu do contexto (histórico resumido ou retrocedido). "
@@ -463,7 +470,7 @@ def write_file(root: Path, args: dict) -> str:
     _check_size(content)
     if p.is_dir():
         raise ToolError(f"'{args.get('path')}' é um diretório.")
-    _observado(root, p)
+    _observado(root, p, sobrescrever=True)
     existed = p.exists()
     old = _read_text(p) if existed else None
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -478,7 +485,7 @@ def write_preview(root: Path, args: dict) -> dict:
     p = resolve_path(root, args.get("path"))
     content = args.get("content", "")
     _check_size(content)
-    _observado(root, p)
+    _observado(root, p, sobrescrever=True)
     if p.is_file():
         return {"kind": "diff", "path": _rel(root, p), "text": _diff(_read_text(p), content, _rel(root, p))}
     return {"kind": "new", "path": _rel(root, p), "text": content}
