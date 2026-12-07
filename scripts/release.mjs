@@ -6,7 +6,12 @@
  * lugar — token sem permissão, árvore suja ou teste falhando — porque descobrir isso depois de dez
  * minutos de empacotamento e 269 MB de upload custa caro.
  *
- * Atalhos:  --rapido  pula os testes      --seco  faz tudo menos publicar
+ * Atalhos:  --rapido  pula os testes e usa o APK do celular que já está em forja-mobile/dist
+ *           --seco    faz tudo menos publicar
+ *
+ * O APK do Forja Mobile vai junto: sai um build novo (forja-mobile/scripts/build-apk.ps1 -Clean), e ele e um
+ * version.json são anexados à release. O app do celular olha /releases/latest/download/version.json deste
+ * repositório (forja-mobile/src/Atualizacao.tsx), então PC e celular sobem juntos quando a release é publicada.
  *
  * Notas da versão: Markdown, uma seção por área e um item por mudança. É o texto do aviso de
  * atualização dentro do app (vai no latest.yml) e também a descrição da release no GitHub.
@@ -219,6 +224,36 @@ async function perguntar(rl, atual) {
   return { versao, notas };
 }
 
+// ------------------------------------------------------------------ APK do celular
+
+const MOBILE = path.join(ROOT, "..", "forja-mobile");
+
+/** O APK mais novo de forja-mobile/dist. O nome carrega o versionCode (forja-mobile-<código>.apk, do build-apk.ps1). */
+function apkMaisNovo() {
+  const dist = path.join(MOBILE, "dist");
+  const apks = (fs.existsSync(dist) ? fs.readdirSync(dist) : [])
+    .map((nome) => ({ nome, codigo: Number(/^forja-mobile-(\d+)\.apk$/.exec(nome)?.[1]) }))
+    .filter((a) => a.codigo > 1)
+    .sort((a, b) => b.codigo - a.codigo);
+  return apks[0] && { ...apks[0], arquivo: path.join(dist, apks[0].nome) };
+}
+
+/** Antes do commit da versão: se o build do celular falhar, nada foi empurrado ainda. */
+function prepararApk(versao) {
+  if (!fs.existsSync(MOBILE)) parar(`não achei o forja-mobile em ${MOBILE}.`);
+  if (PULAR_TESTES) {
+    passo("APK do celular (--rapido: o mais novo de forja-mobile/dist)");
+  } else {
+    passo("gerando o APK do celular (Gradle, do zero)");
+    rodar("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join("scripts", "build-apk.ps1"), "-Clean", "-Nome", versao], MOBILE);
+  }
+  const apk = apkMaisNovo();
+  if (!apk) parar("não há APK em forja-mobile/dist.", "Gere um: cd ../forja-mobile; npm run apk");
+  const quando = fs.statSync(apk.arquivo).mtime.toLocaleString("pt-BR");
+  ok(`${apk.nome} (versionCode ${apk.codigo}, de ${quando})`);
+  return apk;
+}
+
 // ------------------------------------------------------------------ publicação
 
 function subirVersao(versao, notas) {
@@ -256,7 +291,7 @@ function subirVersao(versao, notas) {
  * de onde o app lê). Quem abre a página no GitHub merece o mesmo texto. Falhar aqui não desfaz nada:
  * o instalador já subiu, então é aviso, não parada.
  */
-async function descreverRelease(versao, notas) {
+async function descreverRelease(versao, notas, apk) {
   if (SECO) return;
   const { owner, repo } = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).build.publish[0];
   const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
@@ -269,11 +304,32 @@ async function descreverRelease(versao, notas) {
     // tag_name vai junto SEMPRE: editar um rascunho sem ele troca a tag por "untagged-…", e a
     // release publicada sai sem tag (a 0.6.1 sumiu da lista assim, 23/09/2026).
     const r = await fetchGithub(rel.url, { method: "PATCH", headers: h, body: JSON.stringify({ tag_name: rel.tag_name, body: notas }) });
-    if (!r.ok) return aviso(`o GitHub respondeu ${r.status} ao gravar a descrição.`);
-    ok("descrição da release preenchida com as notas");
+    if (!r.ok) aviso(`o GitHub respondeu ${r.status} ao gravar a descrição.`);
+    else ok("descrição da release preenchida com as notas");
+    await anexarApk(rel, versao, notas, apk, h);
   } catch (e) {
     aviso(`não deu para preencher a descrição: ${motivo(e)}`);
   }
+}
+
+/** APK + version.json na release (ainda rascunho). Falhar aqui deixa o celular sem esta versão: aviso alto. */
+async function anexarApk(rel, versao, notas, apk, h) {
+  const versionJson = JSON.stringify({ versionCode: apk.codigo, versionName: versao, tag: rel.tag_name, apk: apk.nome, notas }, null, 2);
+  const arquivos = [
+    [apk.nome, fs.readFileSync(apk.arquivo), "application/vnd.android.package-archive"],
+    ["version.json", Buffer.from(versionJson), "application/json"],
+  ];
+  for (const [nome, corpo, tipo] of arquivos) {
+    const url = rel.upload_url.replace(/\{.*\}$/, "") + `?name=${encodeURIComponent(nome)}`;
+    try {
+      const r = await fetchGithub(url, { method: "POST", headers: { ...h, "Content-Type": tipo }, body: corpo });
+      if (!r.ok) throw new Error(`HTTP ${r.status} ${(await r.text()).slice(0, 200)}`);
+    } catch (e) {
+      return aviso(`não deu para anexar ${nome}: ${motivo(e)}. Anexe à mão (${apk.arquivo}) antes de publicar, ` +
+        "senão o celular não recebe esta versão.");
+    }
+  }
+  ok(`APK do celular anexado (${apk.nome}, versionCode ${apk.codigo})`);
 }
 
 function publicar() {
@@ -294,9 +350,10 @@ try {
   const { versao, notas } = semPerguntar(atual) ?? (await perguntar(rl, atual));
   rl.close();
   rodarTestes();
+  const apk = prepararApk(versao);
   subirVersao(versao, notas);
   publicar();
-  await descreverRelease(versao, notas);
+  await descreverRelease(versao, notas, apk);
 
   const { owner, repo } = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).build.publish[0];
   console.log(NL + cor(32, `Pronto: ${versao} empacotada e enviada.`));
