@@ -40,6 +40,15 @@ def _props(nome: str) -> dict | None:
 
 LEITURAS = frozenset({"read_file", "grep", "glob", "list_dir", "tree", "ast", "imports", "code_search", "lsp"})
 LIMITE_LEITURAS = 8  # leituras seguidas antes da dica do explore
+LIMITE_SEM_LISTA = 3  # chamadas num pedido que alterou algo, sem lista de tarefas, antes do lembrete
+
+
+def _mutante(nome: str) -> bool:
+    """A ferramenta altera algo (arquivo, comando...). Desconhecida ou desligada conta como não."""
+    try:
+        return get_tool(nome).mutating
+    except ToolError:
+        return False
 MAX_STOP_HOOKS = 3 # hook stop que sempre bloqueia não pode prender o turno para sempre
 # Maestro: a cada quantos turnos seguidos sem agir (só raciocínio) ela gera um novo alerta ao usuário.
 ALERTA_A_CADA = 5
@@ -188,6 +197,8 @@ class Run:
         self.escritas: dict[str, int] = {}  # arquivo -> alterações neste turno (freio de reescrita)
         self.stop_hooks = 0            # vezes que um hook stop segurou o fim do turno (teto MAX_STOP_HOOKS)
         self.tasks: list[dict] = []     # lista de tarefas do agente (update_tasks), estado mais recente
+        self.chamadas = 0                # chamadas de ferramenta nesta execução (lembrete da lista de tarefas)
+        self.alterou = False             # alguma delas mudou algo (arquivo, comando)
         self.leituras = 0                # leituras seguidas sem escrever (dica do explore)
         self.nudged: set[str] = set()   # já levaram o freio do esforço extremo (um aviso cada): caminhos
                                        # de arquivo e "delegate_task" para a delegação rasa
@@ -1947,6 +1958,19 @@ async def run_agent(conv_id: int, req: RunRequest, run: Run) -> AsyncIterator[di
             yield _event(conv_id, "nudge", f"Você já fez {run.leituras} leituras seguidas. Para varrer mais código, "
                          "use explore com a pergunta: ele lê num contexto próprio e devolve só o relatório, "
                          "sem encher a sua janela.", to_model=True)
+        # Lista de tarefas: a regra no prompt sozinha quase nunca bastava (o Qwen4 raramente criava a lista,
+        # 2026-12-06). Como o lembrete do TodoWrite no Claude Code: pedido que já passou de 3 chamadas e alterou
+        # algo, sem lista, recebe um lembrete por execução. Pedido simples (1-2 passos, só leitura) fica sem.
+        run.chamadas += sum(1 for c in calls if c["name"] not in ("update_tasks", "ask_user"))
+        run.alterou = run.alterou or any(_mutante(c["name"]) for c in calls)
+        if (agent and not maestro_mode and run.permission != "plan" and not run.tasks and run.alterou
+                and run.chamadas >= LIMITE_SEM_LISTA and "tarefas" not in run.nudged and not aviso_loop
+                and any(t.name == "update_tasks" for t in current_tools())):
+            run.nudged.add("tarefas")
+            yield _event(conv_id, "nudge", "Este pedido já tem vários passos e ainda não tem lista de tarefas. Chame "
+                         "update_tasks agora com a lista completa (o que já fez como done, o passo atual como doing, o "
+                         "resto como pending) e mantenha-a atualizada até o fim. O usuário acompanha por ela.",
+                         to_model=True)
         if run.permission != mode_at_start:  # plano aprovado ou modo trocado: o conjunto de ferramentas muda
             yield _event(conv_id, "info", run.mode_note or
                          f"Modo de permissão: {MODE_LABEL.get(run.permission, run.permission)}.")
