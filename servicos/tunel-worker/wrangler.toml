@@ -1,0 +1,17 @@
+# Worker que cria um Cloudflare Tunnel por instalação do Forja (ver src/index.js e README.md).
+name = "forja-tunel"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+workers_dev = true   # endereço https://forja-tunel.<sua-conta>.workers.dev; o Forja aponta para ele
+
+[vars]
+ACCOUNT_ID = "e5e08cfd0098708e2fb4d7a1597dfd1b"        # Painel da Cloudflare > Visão geral da conta (lado direito)
+ZONE_ID = "fc1a18106f1970267dc6325de15314bb"       # Painel > o domínio > Visão geral (lado direito)
+DOMINIO = "druve.com.br"       # ex.: exemplo.com.br — o celular vai em https://<id>.exemplo.com.br
+LIMITE_POR_HORA = "10"          # registros/remoções por IP por hora
+# CONVITE (opcional) é secret: `npx wrangler secret put CONVITE`. Sem ele, qualquer um com o endereço registra.
+# CF_API_TOKEN é secret: `npx wrangler secret put CF_API_TOKEN` (nunca neste arquivo).
+
+[[kv_namespaces]]
+binding = "REGISTROS"
+id = "544d11bb77474af88195357126e11568"   # saída de `npx wrangler kv namespace create REGISTROS`

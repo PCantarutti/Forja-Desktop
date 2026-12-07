@@ -1,0 +1,14 @@
+{
+  "name": "forja-tunel",
+  "private": true,
+  "type": "module",
+  "description": "Worker que cria um Cloudflare Tunnel por instalação do Forja (ver README.md)",
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "dev": "wrangler dev",
+    "test": "node teste.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "4.167.0"
+  }
+}

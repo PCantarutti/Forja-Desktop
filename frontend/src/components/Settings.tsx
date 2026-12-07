@@ -451,12 +451,17 @@ export default function Settings(props: {
 
 // ------------------------------------------------------------------ celular (app Forja Mobile)
 
-/** QR que o app do celular lê para parear: endereço na tailnet e/ou na rede local + token estável (backend/app/mobile.py).
- *  Com os dois, o app tenta a rede local primeiro e cai para a tailnet fora de casa. */
+/** QR que o app do celular lê para parear: `url` de fora de casa (conforme o modo de acesso), `lan` e o token estável
+ *  (backend/app/mobile.py). O app tenta a rede local primeiro e cai para `url`. O modo é do PC: trocar aqui chega ao
+ *  celular pelo campo `acesso` do /api/activity, e ele relê o /api/mobile sozinho. */
 function CelularTab(props: { onError: (e: string) => void }) {
-  type Info = { token: string; url: string | null; lan: string | null; lan_ligado: boolean; devices: number };
+  type Info = {
+    token: string; url: string | null; lan: string | null; lan_ligado: boolean; devices: number;
+    modo: string; modos: Record<string, string>; tunel: string | null; tunel_rodando: boolean;
+  };
   const [m, setM] = useState<Info | null>(null);
   const [mudando, setMudando] = useState(false);
+  const [convite, setConvite] = useState<string | null>(null); // não-null = o serviço de túnel pediu convite
   useEffect(() => {
     api.get<Info>("/mobile").then(setM).catch((e) => props.onError(e.message));
   }, []);
@@ -464,24 +469,56 @@ function CelularTab(props: { onError: (e: string) => void }) {
     setMudando(true);
     api.post<Info>("/mobile/lan", { ligado }).then(setM).catch((e) => props.onError(e.message)).finally(() => setMudando(false));
   };
+  const modo = (novo: string, cod?: string) => {
+    setMudando(true);
+    api.post<Info>("/mobile/acesso", { modo: novo, convite: cod ?? "" })
+      .then((i) => { setM(i); setConvite(null); })
+      .catch((e) => (String(e.message).startsWith("convite") ? setConvite(cod ?? "") : props.onError(e.message)))
+      .finally(() => setMudando(false));
+  };
   if (!m) return <div className="text-muted">Carregando…</div>;
   const porta = location.port || "80";
   const qr = qrcode(0, "M");
   qr.addData(JSON.stringify({ url: m.url, lan: m.lan, token: m.token }));
   qr.make();
+  const dicas: Record<string, string> = {
+    local: "O celular só conecta quando está no mesmo Wi‑Fi do PC.",
+    cloudflare: "Endereço próprio na internet (https), sem VPN no celular. Funciona atrás de CGNAT: o PC abre a conexão de saída.",
+    tailscale: "Pela sua tailnet: precisa do app Tailscale ligado no celular e no PC.",
+  };
   return (
     <div className="space-y-4 text-sm">
       <Toggle checked={m.lan_ligado} disabled={mudando} onChange={lan} label="Rede local (Wi‑Fi de casa)"
-              hint={`O celular fala direto com o PC pela porta ${m.lan ? m.lan.split(":").pop() : "47811"}, sem ligar a VPN. Fora de casa ele usa o Tailscale. Na primeira vez o Windows pergunta se libera o acesso: permita só em redes privadas.`} />
+              hint={`O celular fala direto com o PC pela porta ${m.lan ? m.lan.split(":").pop() : "47811"}, sem passar pela internet. Na primeira vez o Windows pergunta se libera o acesso: permita só em redes privadas.`} />
       {m.lan_ligado && !m.lan && <p className="text-muted">Sem endereço na rede local agora (sem Wi‑Fi/cabo, ou a porta está em uso).</p>}
-      {m.url ? (
+      <div className="space-y-1.5">
+        <div className="text-[13px] text-fg-2">Fora de casa</div>
+        <div className="flex rounded-[8px] border border-line bg-surface p-0.5 text-xs" role="radiogroup" aria-label="Acesso de fora de casa">
+          {Object.entries(m.modos).map(([id, rot]) => (
+            <button key={id} role="radio" aria-checked={m.modo === id} disabled={mudando} onClick={() => m.modo !== id && modo(id)}
+                    className={`flex-1 rounded-[6px] py-1.5 ${m.modo === id ? "bg-raised text-fg" : "text-muted hover:text-fg"}`}>{rot}</button>
+          ))}
+        </div>
+        <p className="text-muted">{mudando ? "Aplicando… (na primeira vez o túnel baixa o cloudflared, ~55 MB)" : dicas[m.modo]}</p>
+      </div>
+      {convite !== null && (
+        <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); modo("cloudflare", convite); }}>
+          <input className={input} placeholder="Código de convite do serviço de túnel" value={convite} autoFocus
+                 onChange={(e) => setConvite(e.target.value)} />
+          <button className={btnPrimary} disabled={mudando || !convite.trim()}>Ativar</button>
+        </form>
+      )}
+      {m.modo === "cloudflare" && m.tunel && (
+        <p className="text-muted">{m.tunel_rodando ? "Túnel no ar" : "Túnel reconectando…"}: <span className="text-fg">{m.tunel}</span></p>
+      )}
+      {m.modo === "tailscale" && (m.url ? (
         <>
-          <p className="text-muted">Para usar fora de casa, publique o Forja na sua tailnet (uma vez, no PowerShell):</p>
+          <p className="text-muted">Publique o Forja na sua tailnet (uma vez, no PowerShell):</p>
           <code className="block rounded-lg bg-raised px-3 py-2 text-xs text-fg">tailscale serve --bg --https=443 http://127.0.0.1:{porta}</code>
         </>
       ) : (
-        <p className="text-muted">Tailscale não encontrado neste PC: {m.lan ? "o celular só conecta pela rede local." : "ligue a rede local acima ou instale o Tailscale (grátis) aqui e no celular."}</p>
-      )}
+        <p className="text-muted">Tailscale não encontrado neste PC: instale (grátis) aqui e no celular, ou escolha outro modo.</p>
+      ))}
       {(m.url || m.lan) && (
         <>
           <p className="text-muted">Leia com o app Forja Mobile:</p>
@@ -494,12 +531,22 @@ function CelularTab(props: { onError: (e: string) => void }) {
           </button>
         </>
       )}
-      <Confirma
-        className={btn}
-        rotulo="Revogar e gerar novo QR"
-        pergunta="O celular pareado perde o acesso. Continuar?"
-        onSim={() => api.post<Info>("/mobile/rotate").then(setM).catch((e) => props.onError(e.message))}
-      />
+      <div className="flex flex-wrap gap-2">
+        <Confirma
+          className={btn}
+          rotulo="Revogar e gerar novo QR"
+          pergunta="O celular pareado perde o acesso. Continuar?"
+          onSim={() => api.post<Info>("/mobile/rotate").then(setM).catch((e) => props.onError(e.message))}
+        />
+        {m.tunel && (
+          <Confirma
+            className={btn}
+            rotulo="Remover túnel"
+            pergunta="Apaga o túnel e o endereço na Cloudflare. Ativar de novo gera outro endereço (e o celular precisa do QR novo fora de casa). Continuar?"
+            onSim={() => api.del<Info>("/mobile/tunel").then(setM).catch((e) => props.onError(e.message))}
+          />
+        )}
+      </div>
     </div>
   );
 }

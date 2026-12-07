@@ -4,9 +4,8 @@ O token do Electron (config.API_TOKEN) muda a cada execução e só chega à int
 celular precisa de um que sobreviva ao reinício. Ele fica num arquivo em DATA_DIR e vai para o app
 pelo QR da aba Celular. Revogar = gerar outro (o app antigo passa a levar 403).
 
-O acesso remoto é do Tailscale (`tailscale serve` na porta do backend): o backend continua em
-127.0.0.1 e quem autentica o aparelho é a tailnet + este token. Em casa, opcionalmente, a rede local
-(ver LAN_PORTA): o app tenta ela primeiro e cai para a tailnet.
+Acesso de fora de casa: o MODO escolhido na aba Celular (ver MODOS) decide o que vai no campo `url` do
+pareamento. Em casa, opcionalmente, a rede local (ver LAN_PORTA): o app tenta ela primeiro e cai para `url`.
 """
 from __future__ import annotations
 
@@ -103,6 +102,62 @@ def unregister(expo_token: str) -> None:
     _push_file().write_text(json.dumps([t for t in devices() if t != expo_token]), encoding="utf-8")
 
 
+# ── Modo de acesso de fora de casa ────────────────────────────────────────────────────────────────
+# O modo decide o `url` do /api/mobile e do QR (o app tenta `lan` primeiro e cai nele):
+#   local      — nenhum: o celular só fala com o PC na rede de casa.
+#   cloudflare — Cloudflare Tunnel (tunel.py): https://<id>.<dominio>, sem VPN no celular; aponta para o porteiro.
+#   tailscale  — https://<pc>.<tailnet>.ts.net (`tailscale serve` na porta do backend): exige o app e a VPN.
+# Extensível: o próximo é "koyeb" (relay próprio). Basta a entrada aqui e o caso em url_remota/define_modo.
+MODOS = {"local": "Só rede local", "cloudflare": "Cloudflare Tunnel", "tailscale": "Tailscale"}
+MODO_PADRAO = "tailscale"  # quem já usava antes dos modos continua igual
+
+
+def _modo_file():
+    return config.DATA_DIR / "mobile_acesso"
+
+
+def modo() -> str:
+    try:
+        m = _modo_file().read_text(encoding="utf-8").strip()
+    except OSError:
+        return MODO_PADRAO
+    return m if m in MODOS else MODO_PADRAO
+
+
+def url_remota() -> str | None:
+    """O `url` do pareamento conforme o modo. No cloudflare, o endereço registrado (mesmo com o túnel caindo e
+    voltando: o celular só tenta)."""
+    from . import tunel
+    m = modo()
+    return tunel.url() if m == "cloudflare" else tailnet_url() if m == "tailscale" else None
+
+
+def carimbo_acesso() -> str:
+    """Campo barato do /api/activity: muda quando o modo ou o endereço do túnel muda, e o celular relê o
+    /api/mobile (escolheBase) sem esperar cair a conexão. A tailnet não entra: custa um subprocesso."""
+    from . import tunel
+    m = modo()
+    return f"{m}|{tunel.url() or ''}" if m == "cloudflare" else m
+
+
+async def define_modo(app, m: str, convite: str = "") -> None:
+    """Troca o modo. Para cloudflare registra (se preciso) e sobe o cloudflared; só grava o modo se subiu.
+    Erro (convite, Worker fora, download) sobe para quem chamou e o modo anterior continua."""
+    from . import tunel
+    if m not in MODOS:
+        raise ValueError(f"modo deve ser um de {', '.join(MODOS)}")
+    if m == "cloudflare":
+        if convite or not tunel.estado().get("token"):
+            await asyncio.to_thread(tunel.registrar, LAN_PORTA, convite)
+        await asyncio.to_thread(tunel.ligar, LAN_PORTA)
+        _modo_file().write_text(m, encoding="utf-8")
+        await reconcilia(app)          # porteiro em 127.0.0.1 (ou já na LAN) para o túnel ter onde chegar
+    else:
+        _modo_file().write_text(m, encoding="utf-8")
+        await asyncio.to_thread(tunel.parar)
+        await reconcilia(app)
+
+
 def _tailscale() -> str:
     return shutil.which("tailscale") or r"C:\Program Files\Tailscale\tailscale.exe"
 
@@ -181,7 +236,15 @@ def lan_ip() -> str | None:
 
 def lan_url() -> str | None:
     ip = lan_ip()
-    return f"http://{ip}:{LAN_PORTA}" if _lan and ip else None
+    return f"http://{ip}:{LAN_PORTA}" if _lan.get("host") == "0.0.0.0" and ip else None
+
+
+def _host_quer() -> str | None:
+    """Onde o porteiro deve escutar. Rede local ligada: todas as interfaces. Só o túnel: 127.0.0.1 (o
+    cloudflared está nesta máquina, e o porteiro não fica aberto na LAN sem a pessoa ter ligado a rede local)."""
+    if lan_quer():
+        return "0.0.0.0"
+    return "127.0.0.1" if modo() == "cloudflare" else None
 
 
 def _porteiro(app):
@@ -201,9 +264,11 @@ def _porteiro(app):
                             "headers": [(b"content-type", b"application/json")]})
                 await send({"type": "http.response.body", "body": b'{"detail":"Token ausente ou invalido"}'})
                 return
-            if scope.get("client"):
+            # Pelo túnel o cloudflared conecta de localhost e a Cloudflare põe cf-ray: não é um celular na LAN.
+            via = b"tunel" if b"cf-ray" in headers else b"lan"
+            if scope.get("client") and via == b"lan":
                 _celulares[scope["client"][0]] = time.time()
-            extra = [(b"x-forja-via", b"lan")]  # o /mobile/expose responde com o site pela LAN, não pela tailnet
+            extra = [(b"x-forja-via", via)]  # o /mobile/expose responde com o site pela LAN, não pela tailnet
             if b"x-forja-token" not in headers:  # veio por ?t=: o middleware do app confere o header
                 extra.append((b"x-forja-token", dado.encode()))
             scope = {**scope, "headers": [*scope["headers"], *extra]}
@@ -211,23 +276,40 @@ def _porteiro(app):
     return asgi
 
 
+async def reconcilia(app, avisar: bool = True) -> None:
+    """Porteiro no host que a escolha pede (_host_quer): sobe, desce, ou reabre em outra interface."""
+    quer = _host_quer()
+    if _lan and _lan.get("host") != quer:
+        await desliga_lan()
+    if quer and not _lan:
+        await liga_lan(app, avisar=avisar)
+
+
 async def vigia_lan(app, intervalo: float = 5.0) -> None:
-    """Mantém a rede local no ar enquanto ela estiver ligada na aba Celular. A porta pode estar presa por alguns
-    segundos quando o app reinicia na atualização (o processo antigo ainda saindo): uma tentativa só deixava a LAN
-    desligada até alguém mexer, o celular perdia o PC e a pessoa gerava QR novo à toa (o token nem tinha mudado)."""
-    avisou = False
+    """Mantém o porteiro (rede local e/ou destino do túnel) e o cloudflared no ar conforme a aba Celular. A porta
+    pode estar presa por alguns segundos quando o app reinicia na atualização (o processo antigo ainda saindo):
+    uma tentativa só deixava a LAN desligada até alguém mexer, o celular perdia o PC e a pessoa gerava QR novo à
+    toa (o token nem tinha mudado). O cloudflared que morrer (rede caiu feio, alguém matou) volta aqui também."""
+    from . import tunel
+    avisou = avisou_tunel = False
     while True:
-        if lan_quer() and not _lan:
-            await liga_lan(app, avisar=not avisou)
-            avisou = avisou or not _lan
-        elif _lan:
-            avisou = False
-        await asyncio.sleep(intervalo if lan_quer() and not _lan else 30)
+        await reconcilia(app, avisar=not avisou)
+        avisou = bool(_host_quer() and not _lan)
+        if modo() == "cloudflare" and _lan and not tunel.rodando():
+            try:
+                await asyncio.to_thread(tunel.ligar, LAN_PORTA)
+                avisou_tunel = False
+            except Exception as e:   # sem internet, Worker fora: tenta de novo na próxima volta
+                if not avisou_tunel:
+                    print(f"Forja: túnel Cloudflare indisponível: {e} (tentando de novo)", flush=True)
+                avisou_tunel = True
+        await asyncio.sleep(intervalo if avisou or avisou_tunel else 30)
 
 
 async def liga_lan(app, avisar: bool = True) -> None:
-    """Sobe o listener da LAN (idempotente). Porta ocupada = fica desligado e loga (o vigia_lan tenta de novo)."""
-    if _lan:
+    """Sobe o porteiro em _host_quer() (idempotente). Porta ocupada = fica desligado e loga (o vigia tenta de novo)."""
+    host = _host_quer()
+    if _lan or not host:
         return
     import contextlib
     import socket
@@ -236,7 +318,7 @@ async def liga_lan(app, avisar: bool = True) -> None:
     # o backend inteiro. Sem SO_REUSEADDR: no Windows ele deixaria dois processos na mesma porta.
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
-        sock.bind(("0.0.0.0", LAN_PORTA))
+        sock.bind((host, LAN_PORTA))
     except OSError as e:
         sock.close()
         if avisar:
@@ -245,7 +327,7 @@ async def liga_lan(app, avisar: bool = True) -> None:
     server = uvicorn.Server(uvicorn.Config(_porteiro(app), lifespan="off", log_level="warning", access_log=False))
     server.capture_signals = contextlib.nullcontext  # Ctrl+C/SIGTERM são do servidor principal
     task = asyncio.get_running_loop().create_task(server.serve(sockets=[sock]))
-    _lan.update(server=server, task=task)
+    _lan.update(server=server, task=task, host=host)
 
 
 def _proxy_site(porta: int):
@@ -333,7 +415,7 @@ async def lan_site(porta: int) -> str:
     """URL do site do agente (localhost:<porta>) vista da rede local: um proxy numa porta da faixa SITES_LAN,
     reaproveitado enquanto o backend vive. Sem LAN ligada ou sem IP, erro."""
     ip = lan_ip()
-    if not _lan or not ip:
+    if not lan_url() or not ip:
         raise RuntimeError("Rede local desligada neste PC (aba Celular)")
     if porta in _sites and not _sites[porta]["task"].done():
         return f"http://{ip}:{_sites[porta]['porta']}"
@@ -371,10 +453,9 @@ async def desliga_lan() -> None:
 async def define_lan(app, ligado: bool) -> None:
     if ligado:
         _lan_file().write_text("1", encoding="utf-8")
-        await liga_lan(app)
     else:
         _lan_file().unlink(missing_ok=True)
-        await desliga_lan()
+    await reconcilia(app)
 
 
 def _mensagem(ev: dict, conv_id: int, run_id: str) -> dict:

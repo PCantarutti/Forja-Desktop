@@ -26,7 +26,7 @@ from fastapi.staticfiles import StaticFiles
 from . import (baterias, board, board_auto, checkpoints, convencoes, mcp_servidor, compact, comparar, config, db, documentos, downloads, gitops, goals, imagegen, llm,
                kvcache, localai, lotes, lsp, metricas,
                mcp_client, memory, mirror, mobile, native, pesquisa, design, conteudo, conteudo_roteiros, conteudo_producao, conteudo_agenda, servico, servico_instalar, design_html, policy, relatorio, settings, shell, skills, subagents,
-               modelctl, projstate, taskdb, terminal, uploads, workspace)
+               modelctl, projstate, taskdb, terminal, tunel, uploads, workspace)
 from .agent import RUNS, Run, RunRequest, _load, _save, active_run
 from .browser import MANAGER
 from .parsing import split_think
@@ -70,13 +70,14 @@ async def lifespan(_app):
     # MCP conecta em background: npx/uvx podem demorar e a API não deve esperar (o painel mostra "connecting").
     task = asyncio.create_task(mcp_client.start())
     vivas.add(task)
-    if mobile.lan_quer():  # celular na rede local, ligado na aba Celular
-        await mobile.liga_lan(_app)
-    lan = asyncio.create_task(mobile.vigia_lan(_app))  # porta presa (app reiniciando na atualização): tenta de novo
+    await mobile.reconcilia(_app)  # porteiro do celular: rede local e/ou destino do túnel (aba Celular)
+    # porta presa (app reiniciando na atualização): tenta de novo; o cloudflared do modo túnel sobe aqui também
+    lan = asyncio.create_task(mobile.vigia_lan(_app))
     vivas.add(lan)
     async with mcp_servidor.gerente():  # /mcp: o Claude controlando o Forja (E17); o gerente vive com o app
         yield
     lan.cancel()
+    tunel.parar()   # o cloudflared é filho: não deixa órfão segurando o túnel
     await mobile.desliga_lan()
     task.cancel()
     vigia.cancel()  # laço sem fim: sem o cancel o gather abaixo esperava para sempre
@@ -498,6 +499,8 @@ async def get_activity():
             "acordado": conteudo_agenda.acordado(),
             # assistente de voz: o botão do microfone (PC e bandeja) e a conversa que um comando falado abriu
             "voz": assistente.resumo(),
+            # modo de acesso do celular (+ endereço do túnel): mudou no PC, o celular relê o /api/mobile
+            "acesso": mobile.carimbo_acesso(),
             # tela Finanças: o IPorte usou a IA do PC (classificou ou analisou) -> recarrega os dados
             "iporte": financas.USO["t"],
             # conversa -> carimbo do último desfazer de arquivos: o outro aparelho relê checkpoints e resumo
@@ -3682,11 +3685,36 @@ def upload_referencia(body: ReferenciaBody):
         raise HTTPException(400, str(e))
 
 
+async def com_pulso(eventos, intervalo: float = 20.0):
+    """Repassa `eventos` e solta None a cada `intervalo` s sem nada. Pelo Cloudflare Tunnel a conexão ociosa cai
+    por volta de 100 s (modelo pensando, aprovação esperando), e o celular perdia o stream no meio do turno.
+    O __anext__ pendente não é cancelado no tempo esgotado (cancelar fecharia o gerador): segue esperando."""
+    it = eventos.__aiter__()
+    prox = None
+    try:
+        while True:
+            prox = prox or asyncio.ensure_future(it.__anext__())
+            feito, _ = await asyncio.wait({prox}, timeout=intervalo)
+            if not feito:
+                yield None
+                continue
+            try:
+                ev = prox.result()
+            except StopAsyncIteration:
+                return
+            prox = None
+            yield ev
+    finally:
+        if prox:
+            prox.cancel()
+
+
 def _sse(run: Run, cursor: int) -> StreamingResponse:
     # Desconectar só encerra esta assinatura; a execução continua em background.
     async def stream():
-        async for ev in run.subscribe(cursor):
-            yield f"data: {json.dumps(ev, ensure_ascii=False, default=str)}\n\n"
+        async for ev in com_pulso(run.subscribe(cursor)):
+            # comentário SSE (": ..."): os leitores (frontend e celular) só olham linhas "data: "
+            yield ": pulso\n\n" if ev is None else f"data: {json.dumps(ev, ensure_ascii=False, default=str)}\n\n"
 
     return StreamingResponse(stream(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
@@ -4025,9 +4053,37 @@ async def iporte_descarregar():
 
 @app.get("/api/mobile")
 def mobile_info():
-    """O que a aba Celular põe no QR: endereço na tailnet (se o Tailscale estiver no PC) e o token."""
-    return {"token": mobile.token(), "url": mobile.tailnet_url(), "devices": len(mobile.devices()),
-            "defaults": mobile.defaults(), "lan": mobile.lan_url(), "lan_ligado": mobile.lan_quer()}
+    """O que a aba Celular põe no QR: `url` de fora de casa conforme o modo de acesso (mobile.MODOS), `lan` e o
+    token. O celular relê isto a cada escolha de endereço (escolheBase) e passa a usar o `url` novo."""
+    return {"token": mobile.token(), "url": mobile.url_remota(), "devices": len(mobile.devices()),
+            "defaults": mobile.defaults(), "lan": mobile.lan_url(), "lan_ligado": mobile.lan_quer(),
+            "modo": mobile.modo(), "modos": mobile.MODOS, "tunel": tunel.url(), "tunel_rodando": tunel.rodando()}
+
+
+@app.post("/api/mobile/acesso")
+async def mobile_acesso(body: dict):
+    """Troca o modo de acesso de fora de casa. Cloudflare sem convite que sirva: 403 com detail "convite: ..."."""
+    try:
+        await mobile.define_modo(app, str(body.get("modo") or ""), str(body.get("convite") or "").strip())
+    except tunel.PrecisaConvite as e:
+        raise HTTPException(403, f"convite: {e}")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except RuntimeError as e:
+        raise HTTPException(502, str(e))
+    return mobile_info()
+
+
+@app.delete("/api/mobile/tunel")
+async def mobile_tunel_remover():
+    """Apaga o túnel e o subdomínio na Cloudflare. No modo túnel, volta para "só rede local"."""
+    if mobile.modo() == "cloudflare":
+        await mobile.define_modo(app, "local")
+    try:
+        await asyncio.to_thread(tunel.remover)
+    except RuntimeError as e:
+        raise HTTPException(502, str(e))
+    return mobile_info()
 
 
 @app.post("/api/mobile/lan")
@@ -4062,6 +4118,8 @@ async def mobile_expose(name: str, request: Request):
     try:
         if request.headers.get("x-forja-via") == "lan":
             return {"url": await mobile.lan_site(port)}
+        if request.headers.get("x-forja-via") == "tunel":   # o túnel só tem o hostname do porteiro (/api)
+            raise HTTPException(502, "Sites do agente não abrem pelo Cloudflare Tunnel: use a rede local ou o Tailscale")
         return {"url": await asyncio.to_thread(mobile.expose, port)}
     except (RuntimeError, OSError, subprocess.SubprocessError) as e:
         raise HTTPException(502, str(e))
