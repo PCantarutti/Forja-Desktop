@@ -333,7 +333,29 @@ class Session:
         except ToolError:
             raise
         except Exception as e:
-            raise ToolError(f"Falha ao abrir {url}: {_err(e)}. O servidor está de pé nessa porta?") from e
+            raise ToolError(f"Falha ao abrir {url}: {await self._por_que_nao_abriu(page, url, e)}") from e
+
+    async def _por_que_nao_abriu(self, page, url: str, erro: Exception) -> str:
+        """O motivo de verdade de uma página que não abriu. "O servidor está de pé?" valia para tudo e enganava: com
+        o servidor no ar, o timeout costuma ser um script da página que segura o carregamento. A mensagem diz só o
+        que foi medido (o servidor respondeu? a página ainda executa JavaScript?), sem adivinhar a causa no código.
+        Interromper o script pelo CDP (Runtime.terminateExecution) não serve: com a página presa, o próprio comando
+        fica esperando. Por isso a saída é fechar a aba."""
+        import httpx
+        try:
+            async with httpx.AsyncClient(timeout=3) as c:
+                await c.get(url)
+        except httpx.HTTPError:
+            return f"{_err(erro)}. O servidor não respondeu: ele está de pé nessa porta?"
+        espera = NAV_TIMEOUT // 1000
+        try:
+            await asyncio.wait_for(page.evaluate("1"), timeout=3)
+        except Exception:
+            return (f"o servidor respondeu, mas a página não terminou de carregar em {espera} s e não responde a "
+                    "nada: um script dela está ocupando a página sem parar. Feche esta aba para liberar o "
+                    "processador e revise o código que roda quando a página abre.")
+        return (f"o servidor respondeu, mas a página não terminou de carregar em {espera} s: ela ainda espera "
+                "algum recurso (um script ou CSS de fora, lento ou fora do ar).")
 
     # ------------------------------------------------------------ espelhamento
 
