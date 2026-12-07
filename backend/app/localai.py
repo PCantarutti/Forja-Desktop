@@ -416,6 +416,15 @@ def presets(path: str) -> dict:
             "lista": dict((cfg.get("presets") or {}).get(str(path), {}))}
 
 
+def carimbo_perfis() -> str:
+    """Muda quando um perfil é salvo, aplicado ou excluído (em qualquer modelo): campo barato do /api/activity
+    para o painel IA local do PC e o do celular relerem os perfis sem trocar de tela."""
+    import hashlib
+    cfg = read_config()
+    bruto = json.dumps([cfg.get("presets") or {}, cfg.get("preset_ativo") or {}], sort_keys=True, default=str)
+    return hashlib.sha1(bruto.encode()).hexdigest()[:12]
+
+
 def save_preset(path: str, nome: str, patch: dict) -> dict:
     nome = nome.strip()
     if not nome:

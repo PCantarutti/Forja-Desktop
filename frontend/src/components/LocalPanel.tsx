@@ -642,6 +642,18 @@ function Models(props: { st: LocalState; onDone: () => void; onError: (e: string
     };
   }, [logAberto, colarLog]);
   const pedido = useRef(0);
+  // Perfil salvo/aplicado/excluído pelo celular (carimbo `perfis` do /api/activity, ver App.tsx): relê só os
+  // perfis do modelo aberto. O formulário fica como está, para não jogar fora um ajuste em andamento.
+  useEffect(() => {
+    const rele = () => {
+      if (!sel) return;
+      api.post<ModelView>("/local/model", { path: sel, params: {} })
+        .then((v) => setView((atual) => (atual && atual.path === sel ? { ...atual, presets: v.presets } : atual)))
+        .catch(() => {});
+    };
+    window.addEventListener("forja:perfis", rele);
+    return () => window.removeEventListener("forja:perfis", rele);
+  }, [sel]);
 
   /** Padrões + estimativa vêm do backend (ele lê o gguf e o --help do binário). */
   async function consultar(path: string, params?: LlamaParams | null) {

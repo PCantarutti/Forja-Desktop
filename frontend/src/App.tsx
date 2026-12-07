@@ -701,6 +701,8 @@ export default function App() {
                `${conv(c.id)?.title ?? "Conversa"}: ${c.waiting} esperando você`, true, c.id);
       }
     }
+    // Perfil de modelo salvo, aplicado ou excluído em outro aparelho: o painel IA local relê a lista.
+    if (activity.perfis && antes.perfis && activity.perfis !== antes.perfis) window.dispatchEvent(new CustomEvent("forja:perfis"));
     // O modelo do ar TROCOU por fora (celular, API, painel IA local): o seletor acompanha. Só na troca, não
     // sempre que diferem: escolher outro GGUF no seletor sem carregar é válido (o envio carrega).
     if (activity.local && activity.local_alias && activity.local_alias !== antes.local_alias

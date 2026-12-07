@@ -510,6 +510,8 @@ async def get_activity():
             "voz": assistente.resumo(),
             # modo de acesso do celular (+ endereço do túnel): mudou no PC, o celular relê o /api/mobile
             "acesso": mobile.carimbo_acesso(),
+            # perfis dos modelos locais (salvo/aplicado/excluído em um aparelho): o outro relê a lista
+            "perfis": localai.carimbo_perfis(),
             # tela Finanças: o IPorte usou a IA do PC (classificou ou analisou) -> recarrega os dados
             "iporte": financas.USO["t"],
             # conversa -> carimbo do último desfazer de arquivos: o outro aparelho relê checkpoints e resumo

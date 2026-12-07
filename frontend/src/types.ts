@@ -30,6 +30,7 @@ export type Activity = {
     run?: string }[];  // id do turno mais recente (rodando ou recém-terminado)
   servers: number;
   local?: boolean;  // modelo local carregado no llama-server
+  perfis?: string;       // carimbo dos perfis dos modelos locais: mudou em outro aparelho, o painel IA local relê
   local_alias?: string;  // qual: o seletor com "IA local" segue o que está carregado
   lista?: string;  // carimbo das conversas: mudou (outro aparelho), a barra lateral recarrega
   board?: string;  // carimbo do board de issues: card mudou ou varredura começou/terminou
