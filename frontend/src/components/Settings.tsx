@@ -461,7 +461,10 @@ function CelularTab(props: { onError: (e: string) => void }) {
   };
   const [m, setM] = useState<Info | null>(null);
   const [mudando, setMudando] = useState(false);
-  const [convite, setConvite] = useState<string | null>(null); // não-null = o serviço de túnel pediu convite
+  const [convite, setConvite] = useState<string | null>(null); // não-null = o campo de convite está aberto
+  // Erro da troca de modo aqui, embaixo do seletor: no cabeçalho do modal ele saía pequeno e cortado, e a pessoa
+  // via só o "Aplicando…" e o seletor voltando, sem saber por quê.
+  const [erroModo, setErroModo] = useState("");
   useEffect(() => {
     api.get<Info>("/mobile").then(setM).catch((e) => props.onError(e.message));
   }, []);
@@ -470,10 +473,23 @@ function CelularTab(props: { onError: (e: string) => void }) {
     api.post<Info>("/mobile/lan", { ligado }).then(setM).catch((e) => props.onError(e.message)).finally(() => setMudando(false));
   };
   const modo = (novo: string, cod?: string) => {
+    // Cloudflare sem túnel registrado nesta instalação: o serviço vai pedir convite, então o campo abre antes de
+    // tentar (e o "Aplicando…" só aparece quando há algo a aplicar).
+    if (novo === "cloudflare" && !m?.tunel && cod === undefined) {
+      setErroModo("");
+      return setConvite("");
+    }
     setMudando(true);
+    setErroModo("");
     api.post<Info>("/mobile/acesso", { modo: novo, convite: cod ?? "" })
       .then((i) => { setM(i); setConvite(null); })
-      .catch((e) => (String(e.message).startsWith("convite") ? setConvite(cod ?? "") : props.onError(e.message)))
+      .catch((e) => {
+        const msg = String(e.message);
+        if (msg.startsWith("convite")) {
+          setConvite(cod ?? "");
+          setErroModo(cod ? "Código de convite errado ou revogado." : "O Cloudflare Tunnel precisa de um código de convite.");
+        } else setErroModo(msg);
+      })
       .finally(() => setMudando(false));
   };
   if (!m) return <div className="text-muted">Carregando…</div>;
@@ -502,12 +518,17 @@ function CelularTab(props: { onError: (e: string) => void }) {
         <p className="text-muted">{mudando ? "Aplicando… (na primeira vez o túnel baixa o cloudflared, ~55 MB)" : dicas[m.modo]}</p>
       </div>
       {convite !== null && (
-        <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); modo("cloudflare", convite); }}>
-          <input className={input} placeholder="Código de convite do serviço de túnel" value={convite} autoFocus
-                 onChange={(e) => setConvite(e.target.value)} />
-          <button className={btnPrimary} disabled={mudando || !convite.trim()}>Ativar</button>
-        </form>
+        <div className="space-y-1.5 rounded-[9px] border border-line p-3">
+          <p className="text-fg-2">Para ativar o Cloudflare Tunnel, digite o código de convite que você recebeu. Ele é pedido só uma vez.</p>
+          <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); modo("cloudflare", convite.trim()); }}>
+            <input className={input} placeholder="Código de convite" value={convite} autoFocus disabled={mudando}
+                   onChange={(e) => setConvite(e.target.value)} />
+            <button className={btnPrimary} disabled={mudando || !convite.trim()}>Ativar</button>
+            <button type="button" className={btn} disabled={mudando} onClick={() => { setConvite(null); setErroModo(""); }}>Cancelar</button>
+          </form>
+        </div>
       )}
+      {erroModo && <p role="alert" className="text-err">{erroModo}</p>}
       {m.modo === "cloudflare" && m.tunel && (
         <p className="text-muted">{m.tunel_rodando ? "Túnel no ar" : "Túnel reconectando…"}: <span className="text-fg">{m.tunel}</span></p>
       )}
