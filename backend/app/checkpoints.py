@@ -8,6 +8,7 @@ estados misturados. Só write_file/edit_file são rastreados: run_command, MCP e
 """
 from __future__ import annotations
 
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -22,6 +23,9 @@ TRACKED = {"write_file", "edit_file", "write_document", "write_spreadsheet",
 # turnos atrás não serve para nada, porque desfazer um turno antigo desfaz todos os seguintes junto.
 MAX_TURNOS = 20   # turnos com desfazer guardado, por conversa
 MAX_DIAS = 30     # idade máxima; varrido na subida do backend
+# Conversa -> quando teve arquivos desfeitos pela última vez (em memória). Vai no /api/activity: desfeito no
+# celular, o PC tira o cartão do resumo e o "desfazer N arquivos" (e vice-versa) sem recarregar.
+DESFEITO: dict[int, float] = {}
 
 
 def record(conv_id: int, turn_id: int, path: Path, attempt_id: int | None = None) -> None:
@@ -109,6 +113,7 @@ def _aplica(s, rows) -> list[str]:
         label = workspace.to_host(p) or cp.path
         if label not in restored:
             restored.append(label)
+        DESFEITO[cp.conversation_id] = time.time()
         s.delete(cp)
     return restored
 

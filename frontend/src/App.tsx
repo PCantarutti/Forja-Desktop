@@ -565,6 +565,14 @@ export default function App() {
   useEffect(() => {
     if (currentId !== null && activity.autonomo) setAutonomo(activity.autonomo.includes(currentId));
   }, [activity.autonomo?.join(","), currentId]);
+  // Desfazer feito no celular (ou em outra janela): relê os checkpoints e o resumo do turno, que senão
+  // seguiam mostrando "desfazer N arquivos" e "Editou N arquivos" de arquivos que já voltaram.
+  const desfeito = currentId !== null ? activity.desfeito?.[String(currentId)] : undefined;
+  useEffect(() => {
+    if (desfeito === undefined || currentId === null) return;
+    loadCheckpoints(currentId);
+    setChangesKey((k) => k + 1);
+  }, [desfeito]);
   const mudaAutonomo = (v: boolean) => {
     if (currentId === null) return;
     setAutonomo(v);

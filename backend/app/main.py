@@ -499,7 +499,9 @@ async def get_activity():
             # assistente de voz: o botão do microfone (PC e bandeja) e a conversa que um comando falado abriu
             "voz": assistente.resumo(),
             # tela Finanças: o IPorte usou a IA do PC (classificou ou analisou) -> recarrega os dados
-            "iporte": financas.USO["t"]}
+            "iporte": financas.USO["t"],
+            # conversa -> carimbo do último desfazer de arquivos: o outro aparelho relê checkpoints e resumo
+            "desfeito": {str(k): v for k, v in checkpoints.DESFEITO.items()}}
 
 
 # ------------------------------------------------------------------ board de issues (E15)

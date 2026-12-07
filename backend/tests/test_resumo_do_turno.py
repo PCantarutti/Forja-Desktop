@@ -38,3 +38,18 @@ def test_linha_trocada_sem_quebra_no_fim_conta_mais_um_menos_um(tmp_path):
     a.write_text("um!", encoding="utf-8")
     f = conversation_changes(conv, turn_id=5)["files"][0]
     assert (f["additions"], f["deletions"]) == (1, 1)
+
+
+def test_desfazer_muda_o_carimbo_do_activity(tmp_path):
+    """Desfeito num aparelho, o outro precisa saber: o /api/activity leva o carimbo por conversa."""
+    import asyncio
+    from app.main import get_activity
+    conv = _conversa()
+    a = tmp_path / "a.py"
+    a.write_text("antes\n", encoding="utf-8")
+    checkpoints.record(conv, 7, a)
+    a.write_text("depois\n", encoding="utf-8")
+    assert str(conv) not in asyncio.run(get_activity())["desfeito"]
+    checkpoints.restore_from(conv, 7)
+    assert a.read_text(encoding="utf-8") == "antes\n"
+    assert str(conv) in asyncio.run(get_activity())["desfeito"]
