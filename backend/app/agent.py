@@ -586,7 +586,7 @@ REVISOR_CONVERSA: set[int] = set()
 
 def contexto_runtime(permission: str, plan: str | None, maestro_mode: bool, names: list[str]) -> str:
     """O que muda durante a conversa, numa mensagem só (DeepSeek Harness: runtime-context snapshot)."""
-    partes = [CONTEXTO_PREFIXO + " Substitui os contextos anteriores.", linha_da_pasta(),
+    partes = [CONTEXTO_PREFIXO + " Substitui os contextos anteriores.", linha_da_pasta(), linha_da_data(),
               f"- Modo de permissão: {MODE_LABEL.get(permission, permission)}."]
     if permission == "plan":
         partes += regras_plano(names)
@@ -856,11 +856,19 @@ def prompt_base(via: str, caps: set[str] | None = None, exclude: set[str] | None
     quem = ("Você é a MAESTRA do Forja: a inteligência que planeja, delega e verifica o "
             "desenvolvimento deste projeto." if maestro_mode
             else "Você é o Forja, um agente de programação.")
-    header = [f"{quem} Hoje é {date.today():%d/%m/%Y}.",
+    # A data vai no contexto de execução (linha_da_data), não aqui: no começo do prompt, a virada da meia-noite
+    # mudava o system e o llama.cpp relia a conversa inteira (conversa 310, 08/12/2026: 180 mil tokens, 17 min).
+    header = [quem,
               *environment_block(names),
               f"Ferramentas disponíveis: {', '.join(names)}.", "Regras:"]
     prompt = "\n".join(header + rules + ["Responda no idioma do usuário."])
     return _instrucoes(_com_schemas(prompt, via, tools))
+
+
+def linha_da_data() -> str:
+    """Hoje, no contexto de execução: quando o dia vira, entra um contexto novo no FIM do histórico (~50 tokens)
+    em vez de mudar o começo do prompt e invalidar o cache inteiro."""
+    return f"- Hoje é {date.today():%d/%m/%Y}."
 
 
 def linha_da_pasta() -> str:
@@ -1104,10 +1112,17 @@ def build_history(msgs: list[db.Message], via: str, caps: set[str] | None = None
     # E4: em blocos. Com a janela deslizante dos "últimos 4" o prefixo podado mudava a cada passo e o cache
     # do servidor era refeito dali em diante; agora o corte só anda a cada PODA_BLOCO resultados novos.
     inteiros = None
+    podado_ate = 0  # mensagens com id abaixo disto estão na zona podada (sem raciocínio, resultados encurtados)
     if podar:
         ids = [m.id for m in msgs if m.role == "tool"]
         corte = max(0, (len(ids) - compact.PODA_MANTEM) // compact.PODA_BLOCO * compact.PODA_BLOCO)
         inteiros = set(ids[corte:])
+        if 0 < corte < len(ids):  # corte 0: nada podado, nada muda
+            # a fronteira é a resposta que CHAMOU o 1º resultado mantido: ela vem antes dele e fica inteira também
+            i = next(n for n, m in enumerate(msgs) if m.id == ids[corte])
+            while i > 0 and msgs[i].role != "assistant":
+                i -= 1
+            podado_ate = msgs[i].id
     # E4: só a última versão da mensagem "contexto" vai ao modelo (as antigas repetiam AGENTS.md, FORJA.md e
     # memórias a cada mudança de modo/plano). Custa reprocessar uma vez, quando o contexto muda.
     # Provider local (`prefixo_estavel`): as antigas ficam onde estavam. Tirar a do começo do turno fazia o
@@ -1129,6 +1144,12 @@ def build_history(msgs: list[db.Message], via: str, caps: set[str] | None = None
     with_images = [m.id for m in msgs if m.role == "tool" and _images(m)]
     last_user = max((m.id for m in msgs if m.role == "user"), default=-1)
     recent = set(with_images if prefixo_estavel else with_images[-MAX_TOOL_IMAGES:])
+    # Modelo carregado sem visão (Qwen4 sem o mmproj): o llama-server recusa o pedido INTEIRO com "image input is
+    # not supported", e a conversa com prints antigos parava de responder (cópia da 310, 2026-12-08). Sem visão,
+    # nenhuma imagem vai: viram a nota de omitidas, sempre igual, então o prefixo continua estável.
+    sem_visao = caps is not None and "vision" not in caps
+    if sem_visao:
+        recent = set()
     pending: list[dict] = []
     omitted = 0
 
@@ -1144,7 +1165,7 @@ def build_history(msgs: list[db.Message], via: str, caps: set[str] | None = None
         if m.role != "tool":
             flush()
         if m.role == "user":
-            out.append(uploads.user_message(m.content, (m.meta or {}).get("attachments")))
+            out.append(uploads.user_message(m.content, (m.meta or {}).get("attachments"), sem_visao=sem_visao))
         elif m.role == "event" and (m.meta or {}).get("to_model"):
             if contexto and (m.meta or {}).get("kind") == "contexto" and vigente and m.id != vigente.id:
                 continue
@@ -1162,7 +1183,10 @@ def build_history(msgs: list[db.Message], via: str, caps: set[str] | None = None
                 # reescreve o histórico lá na segunda mensagem, e o servidor local reprocessa o
                 # contexto inteiro. Medido em uso: o primeiro turno depois de uma mensagem custava
                 # 165s, 183s, 205s, contra 3s de mediana em qualquer outro passo.
-                if reasoning_back and m.thinking and (prefixo_estavel or m.id > last_user):
+                # Na zona podada o raciocínio sai: a poda já vai reler dali em diante, então tirá-lo não custa uma
+                # releitura a mais (conversa 310: ~36 mil tokens de raciocínio de turnos antigos)
+                if (reasoning_back and m.thinking and (prefixo_estavel or m.id > last_user)
+                        and not (podado_ate and m.id < podado_ate)):
                     out[-1]["reasoning_content"] = m.thinking
             else:
                 text = m.content + "".join(

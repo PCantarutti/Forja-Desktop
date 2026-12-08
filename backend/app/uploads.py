@@ -211,8 +211,9 @@ def data_url(attachment: dict) -> str | None:
     return f"data:{attachment['mime']};base64,{base64.b64encode(raw).decode()}"
 
 
-def user_message(content: str, attachments: list | None) -> dict:
-    """Mensagem do usuário no formato OpenAI, com imagens como content parts."""
+def user_message(content: str, attachments: list | None, sem_visao: bool = False) -> dict:
+    """Mensagem do usuário no formato OpenAI, com imagens como content parts. `sem_visao`: o modelo carregado não
+    recebe imagem (o servidor recusaria o pedido inteiro); elas viram uma nota."""
     attachments = attachments or []
     images = [a for a in attachments if a.get("kind") == "image"]
     others = [a for a in attachments if a.get("kind") != "image"]
@@ -240,6 +241,10 @@ def user_message(content: str, attachments: list | None) -> dict:
                 "imagens, preview_document mostra as páginas e você transcreve o que vê, que é "
                 "a leitura mais fiel; se não recebe, ou se a prévia não resolveu, read_file com "
                 "ocr=true passa o OCR do sistema. Ilegível só depois das duas.]")
+    if images and sem_visao:
+        text += NOVA_LINHA + ("[" + ", ".join(a["path"] for a in images) + ": imagem anexada, não enviada "
+                              "porque o modelo atual não tem visão.]")
+        images = []
     if not images:
         return {"role": "user", "content": text}
     parts: list[dict] = [{"type": "text", "text": text}]

@@ -18,17 +18,22 @@ MAX_RESULT_CHARS = 1500
 MAX_USER_DEPOIS = 2000  # pedido mantido depois do corte, mostrado ao resumidor só para alinhar o checkpoint
 # Poda sem modelo, antes de gastar uma chamada de resumo (DeepSeek Harness, compaction-tool-result-pruner):
 # resultado de ferramenta antigo e grande fica com cabeça e cauda.
-PODA_ACIMA = 8192
-PODA_CABECA = 4096
-PODA_CAUDA = 1024
 PODA_MANTEM = 4   # os últimos resultados ficam inteiros: é neles que o modelo está trabalhando
 PODA_BLOCO = 8    # E4: o corte anda de 8 em 8 resultados, não a cada passo (cada poda invalida o cache)
 
 
+# Poda funda: cada poda já custa reler o histórico do 1º trecho podado em diante (no Qwen4 híbrido, quase tudo:
+# 161 mil tokens, 14 min, na conversa 310). Então que ela libere bastante de uma vez: resultado antigo acima de 2k
+# vira cabeça e cauda curtas (antes só acima de 8k), e o raciocínio das respostas antigas sai (agent.build_history).
+PODA_FUNDA_ACIMA = 2048
+PODA_FUNDA_CABECA = 1024
+PODA_FUNDA_CAUDA = 512
+
+
 def podar(texto: str) -> str:
-    if len(texto) <= PODA_ACIMA:
+    if len(texto) <= PODA_FUNDA_ACIMA:
         return texto
-    return texto[:PODA_CABECA] + "\n\n[... meio do resultado podado ...]\n\n" + texto[-PODA_CAUDA:]
+    return texto[:PODA_FUNDA_CABECA] + "\n\n[... meio do resultado podado ...]\n\n" + texto[-PODA_FUNDA_CAUDA:]
 
 
 def retomada(resumo: str) -> str:

@@ -120,3 +120,67 @@ def test_convencoes_so_com_titulo_nao_entra_no_prompt(tmp_path):
     (tmp_path / convencoes.ARQUIVO).parent.mkdir(parents=True)
     (tmp_path / convencoes.ARQUIVO).write_text("# Convenções do projeto\n\n", encoding="utf-8")
     assert convencoes.texto_para_prompt(tmp_path) == ""
+
+
+def test_data_fica_no_contexto_e_nao_no_system():
+    """Conversa 310: a virada da meia-noite mudava o "Hoje é" no começo do system e o llama.cpp relia 180 mil
+    tokens. No contexto, o dia novo entra como um contexto a mais no fim do histórico."""
+    from datetime import date
+    hoje = f"Hoje é {date.today():%d/%m/%Y}"
+    assert hoje not in agent.prompt_base("native")
+    assert hoje in agent.contexto_runtime("manual", None, False, [])
+    assert hoje in agent.system_prompt("native")  # subagente recebe system + contexto juntos
+
+
+def _passo(i, thinking="pensei bastante", resultado="x" * 3000):
+    chamada = db.Message(id=i, role="assistant", content="", thinking=thinking,
+                         tool_calls=[{"id": f"c{i}", "name": "read_file", "arguments": {"path": "a.py"}}])
+    return [chamada, db.Message(id=i + 1, role="tool", content=resultado, tool_call_id=f"c{i}",
+                                name="read_file", status="ok")]
+
+
+def test_poda_funda_encurta_resultados_e_tira_raciocinio_antigo():
+    """A poda já relê o histórico do 1º trecho podado em diante; então ela libera o máximo de uma vez: resultado
+    antigo acima de 2k vira cabeça e cauda, e o raciocínio das respostas antigas sai. Os últimos ficam inteiros."""
+    msgs = [db.Message(id=1, role="user", content="faça")]
+    for i in range(10, 10 + 2 * 14, 2):  # 14 leituras: o corte (blocos de 8, mantém 4) poda as 8 primeiras
+        msgs += _passo(i)
+    hist = agent.build_history(msgs, "native", reasoning_back=True, prefixo_estavel=True, podar=True)
+    resultados = [m["content"] for m in hist if m["role"] == "tool"]
+    raciocinios = [m.get("reasoning_content") for m in hist if m["role"] == "assistant"]
+    assert all("[... meio do resultado podado ...]" in r for r in resultados[:8])
+    assert all(r == "x" * 3000 for r in resultados[8:])
+    assert raciocinios[:8] == [None] * 8 and all(r == "pensei bastante" for r in raciocinios[8:])
+    # sem poda, nada muda (o prefixo estável continua levando o raciocínio de tudo)
+    cheio = agent.build_history(msgs, "native", reasoning_back=True, prefixo_estavel=True)
+    assert all(m.get("reasoning_content") for m in cheio if m["role"] == "assistant")
+
+
+def test_poda_sem_corte_nao_tira_raciocinio():
+    msgs = [db.Message(id=1, role="user", content="faça")]
+    for i in range(10, 16, 2):  # 3 leituras: abaixo de PODA_MANTEM + PODA_BLOCO, o corte é 0
+        msgs += _passo(i)
+    hist = agent.build_history(msgs, "native", reasoning_back=True, prefixo_estavel=True, podar=True)
+    assert all(m.get("reasoning_content") for m in hist if m["role"] == "assistant")
+
+
+def test_sem_visao_nenhuma_imagem_vai_ao_modelo(tmp_path):
+    """Cópia da conversa 310: Qwen4 sem mmproj e prints antigos no histórico; o llama-server recusava o pedido
+    inteiro ("image input is not supported") e a conversa parava de responder."""
+    png = tmp_path / "print.png"
+    png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 64)
+    img = {"kind": "image", "path": str(png), "name": "print.png", "mime": "image/png"}
+    msgs = [db.Message(id=1, role="user", content="olhe", meta={"attachments": [img]}),
+            db.Message(id=2, role="assistant", content="", tool_calls=[{"id": "c2", "name": "browser_screenshot",
+                                                                        "arguments": {}}]),
+            db.Message(id=3, role="tool", content="print tirado", tool_call_id="c2", name="browser_screenshot",
+                       status="ok", meta={"attachments": [img]})]
+
+    def tem_imagem(hist):
+        return any(isinstance(m["content"], list) and any(p.get("type") == "image_url" for p in m["content"])
+                   for m in hist)
+
+    assert tem_imagem(agent.build_history(msgs, "native", caps={"tools", "vision"}, prefixo_estavel=True))
+    sem = agent.build_history(msgs, "native", caps={"tools"}, prefixo_estavel=True)
+    assert not tem_imagem(sem)
+    assert "não tem visão" in sem[1]["content"]  # o anexo do usuário vira nota
