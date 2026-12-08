@@ -49,7 +49,7 @@ ENV_DEFAULTS: dict[str, Any] = {
     # E4: cache do prompt em disco (salvar/restaurar slot) e descarga do modelo local ocioso
     "perfil_hardware": "auto",  # E4: auto | performance | balanced | low_vram
     "cache_disco": True,
-    "poda": True,
+    "poda": False,
     "cache_disco_gb": 4.0,
     "descarregar_ocioso_min": 15,
     "maestro_browser": True,

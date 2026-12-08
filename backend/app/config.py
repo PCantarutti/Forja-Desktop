@@ -155,7 +155,7 @@ NUVEM_POR_PAPEL = {"explorador": False, "revisor": False, "visual": False}  # E4
 CACHE_DISCO = True             # E4: salvar/restaurar o KV dos slots em DATA_DIR/kvcache
 # Poda do histórico (compact.podar) quando a conversa passa de COMPACT_AT da janela: resultados antigos encurtados e
 # raciocínio antigo fora, antes de gastar um resumo. Desligada: vai direto ao resumo. Vale no Agente e no Maestro.
-PODA = True
+PODA = False  # desligada por padrão (2026-12-08): no teste com o Qwen4 ela custou 3 de 9 lembranças antigas
 CACHE_DISCO_GB = 4.0           # limite em disco (LRU); 0 desliga
 DESCARREGAR_OCIOSO_MIN = 15    # descarrega o modelo local sem uso há N min; 0 = nunca
 WORKERS_DO_MAESTRO = False  # Workers rodam no mesmo modelo da Maestro (sem troca, paralelo no mesmo servidor)  # modelo COM VISÃO que julga os prints (visual_review)
