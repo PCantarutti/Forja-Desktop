@@ -25,7 +25,7 @@ from . import board, codebusca, codigo, exploracoes, goals, hooks, sandbox, lsp,
 from .parsing import (LoopDetector, aviso_repeticao, detect_promise, looks_like_plan, parse_text_tool_calls,
                       split_think)
 from .tools import (EXTRA, LIDOS, REGISTRY, Tool, ToolError, active, blocked, esquecer_lidos, execute, get_tool,
-                    lidos_da_conversa, marcar_lido, preview_tool, resolve_path, spill, vision_caps)
+                    esquecer_arquivos, lidos_da_conversa, marcar_lido, preview_tool, resolve_path, spill, vision_caps)
 
 MAX_NUDGES = 2
 CONTEXTO_PREFIXO = "Contexto atual de execução."  # 1ª linha da mensagem 'contexto' (o anel conta como sistema)
@@ -1073,6 +1073,43 @@ def _join_user(a, b):
     return parts(a) + parts(b)
 
 
+def zona_podada(msgs: list) -> tuple[set, int]:
+    """(ids dos resultados mantidos inteiros, id a partir do qual nada é podado). `msgs` já sem o que o resumo cobre.
+    O corte anda em blocos de PODA_BLOCO (E4) e mantém os últimos PODA_MANTEM resultados; a fronteira é a resposta
+    que CHAMOU o 1º resultado mantido, que vem antes dele e fica inteira também. Corte 0: nada podado."""
+    ids = [m.id for m in msgs if m.role == "tool"]
+    corte = max(0, (len(ids) - compact.PODA_MANTEM) // compact.PODA_BLOCO * compact.PODA_BLOCO)
+    podado_ate = 0
+    if 0 < corte < len(ids):
+        i = next(n for n, m in enumerate(msgs) if m.id == ids[corte])
+        while i > 0 and msgs[i].role != "assistant":
+            i -= 1
+        podado_ate = msgs[i].id
+    return set(ids[corte:]), podado_ate
+
+
+def leituras_podadas(msgs: list) -> set[str]:
+    """Arquivos cuja leitura MAIS RECENTE está na zona podada e foi encurtada: o modelo já não tem o conteúdo, então
+    eles deixam de contar como lidos (tools.LIDOS) e editar pede ler de novo. Sem isto a guarda deixava reescrever de
+    memória um arquivo de que só sobraram cabeça e cauda. Escrever depois (write/edit) também conta como ter visto."""
+    if (resumo := compact.last_summary(msgs)) is not None:
+        msgs = [m for m in msgs if m.id > resumo[1]]
+    _, podado_ate = zona_podada(msgs)
+    if not podado_ate:
+        return set()
+    caminho: dict[str, str] = {}  # tool_call_id -> path pedido
+    for m in msgs:
+        for c in (m.tool_calls or []) if m.role == "assistant" else []:
+            if c.get("name") in ("read_file", "write_file", "edit_file") and (c.get("arguments") or {}).get("path"):
+                caminho[c["id"]] = str(c["arguments"]["path"])
+    ultima: dict[str, db.Message] = {}
+    for m in msgs:
+        if m.role == "tool" and m.status == "ok" and (p := caminho.get(m.tool_call_id or "")):
+            ultima[p] = m
+    return {p for p, m in ultima.items() if m.name == "read_file" and m.id < podado_ate
+            and len(m.content or "") > compact.PODA_FUNDA_ACIMA}
+
+
 def build_history(msgs: list[db.Message], via: str, caps: set[str] | None = None,
                   permission: str = "manual", effort: str = "medio", plan: str | None = None,
                   chat: bool = False, reasoning_back: bool = False, prefixo_estavel: bool = False,
@@ -1111,18 +1148,8 @@ def build_history(msgs: list[db.Message], via: str, caps: set[str] | None = None
     # ficam com cabeça e cauda (compact.podar). Os últimos seguem inteiros.
     # E4: em blocos. Com a janela deslizante dos "últimos 4" o prefixo podado mudava a cada passo e o cache
     # do servidor era refeito dali em diante; agora o corte só anda a cada PODA_BLOCO resultados novos.
-    inteiros = None
-    podado_ate = 0  # mensagens com id abaixo disto estão na zona podada (sem raciocínio, resultados encurtados)
-    if podar:
-        ids = [m.id for m in msgs if m.role == "tool"]
-        corte = max(0, (len(ids) - compact.PODA_MANTEM) // compact.PODA_BLOCO * compact.PODA_BLOCO)
-        inteiros = set(ids[corte:])
-        if 0 < corte < len(ids):  # corte 0: nada podado, nada muda
-            # a fronteira é a resposta que CHAMOU o 1º resultado mantido: ela vem antes dele e fica inteira também
-            i = next(n for n, m in enumerate(msgs) if m.id == ids[corte])
-            while i > 0 and msgs[i].role != "assistant":
-                i -= 1
-            podado_ate = msgs[i].id
+    # mensagens com id abaixo de `podado_ate` estão na zona podada (sem raciocínio, resultados encurtados)
+    inteiros, podado_ate = zona_podada(msgs) if podar else (None, 0)
     # E4: só a última versão da mensagem "contexto" vai ao modelo (as antigas repetiam AGENTS.md, FORJA.md e
     # memórias a cada mudança de modo/plano). Custa reprocessar uma vez, quando o contexto muda.
     # Provider local (`prefixo_estavel`): as antigas ficam onde estavam. Tirar a do começo do turno fazia o
@@ -1609,11 +1636,15 @@ async def run_agent(conv_id: int, req: RunRequest, run: Run) -> AsyncIterator[di
         if forcar_compactar or usado(messages) > config.COMPACT_AT * teto_livre:
             # Primeiro a poda, que não custa modelo; o resumo só se ela não bastar (ou se o provedor
             # já recusou por contexto estourado).
-            messages = historia(msgs, podar=True)
+            # config.PODA desligada (Configurações › Geral): vai direto ao resumo quando enche.
+            messages = historia(msgs, podar=config.PODA)
             if forcar_compactar or _estimate(messages, tools) * 4 // 3 > config.COMPACT_AT * teto_livre:
                 async for ev in _compact(conv_id, msgs, req, teto_livre):
                     yield ev
-                messages = historia(_load(conv_id), podar=True)
+                msgs = _load(conv_id)
+                messages = historia(msgs, podar=config.PODA)
+            if config.PODA:
+                esquecer_arquivos(workspace.root(), leituras_podadas(msgs))
             forcar_compactar = False
 
         content = reasoning = ""

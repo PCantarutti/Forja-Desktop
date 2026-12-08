@@ -37,6 +37,7 @@ export type AppSettings = {
   sandbox_motor: string;
   sandbox_wsl_distro: string;
   compact_at: number;
+  poda?: boolean;
   searxng_url: string;
   disabled_tools: string[];
   custom_instructions: string;
@@ -366,6 +367,8 @@ export default function Settings(props: {
                     onChange={(e) => set("compact_at", Number(e.target.value))}
                   />
                 </Field>
+                <Toggle checked={s.poda ?? true} onChange={(v) => set("poda", v)} label="Podar o histórico antes de resumir"
+                        hint="Vale no Agente e no Maestro. Ligada: quando a conversa enche, resultados antigos de ferramenta viram começo e fim e o raciocínio antigo sai, o que adia o resumo. Desligada: vai direto ao resumo, que condensa a parte antiga inteira. Os resultados mais recentes ficam sempre inteiros." />
                 <Field label="Tamanho máximo de arquivo (bytes)">
                   <Num value={s.max_file_bytes} onChange={(v) => set("max_file_bytes", v)} />
                 </Field>

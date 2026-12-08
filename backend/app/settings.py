@@ -49,6 +49,7 @@ ENV_DEFAULTS: dict[str, Any] = {
     # E4: cache do prompt em disco (salvar/restaurar slot) e descarga do modelo local ocioso
     "perfil_hardware": "auto",  # E4: auto | performance | balanced | low_vram
     "cache_disco": True,
+    "poda": True,
     "cache_disco_gb": 4.0,
     "descarregar_ocioso_min": 15,
     "maestro_browser": True,
@@ -186,6 +187,7 @@ def apply(values: dict | None = None) -> dict:
     config.MAESTRO_VISUAL = dict(values["maestro_visual"])
     config.NUVEM_POR_PAPEL = {**ENV_DEFAULTS["nuvem_por_papel"], **(values.get("nuvem_por_papel") or {})}
     config.CACHE_DISCO = bool(values["cache_disco"])
+    config.PODA = bool(values["poda"])
     config.CACHE_DISCO_GB = float(values["cache_disco_gb"])
     config.DESCARREGAR_OCIOSO_MIN = int(values["descarregar_ocioso_min"])
     # E4: o perfil de hardware preenche o que o usuário não mexeu (só o mexido fica gravado no banco)
@@ -326,7 +328,7 @@ def validate(patch: dict, current: dict) -> dict:
                 raise SettingsError(f"Modelo da Maestro: provedor '{provider}' não existe.")
             values[key] = {"provider": provider, "model": model}
         elif key in ("project_memory", "personal_memory", "maestro_browser", "workers_do_maestro", "auto_review",
-                     "mcp_servidor", "cache_disco"):
+                     "mcp_servidor", "cache_disco", "poda"):
             values[key] = bool(raw)
         elif key == "project_memory_file":
             name = str(raw).strip() or "FORJA.md"

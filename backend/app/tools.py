@@ -292,6 +292,18 @@ def lidos_da_conversa(conv_id) -> dict:
     return _LIDOS_CONVERSA.setdefault(str(conv_id), {})
 
 
+def esquecer_arquivos(root: Path, caminhos) -> None:
+    """Estes arquivos saíram do contexto (a poda encurtou a leitura deles): editar pede ler de novo."""
+    lidos = LIDOS.get()
+    if lidos is None:
+        return
+    for c in caminhos:
+        try:
+            lidos.pop(str(resolve_path(root, c)), None)
+        except ToolError:
+            continue
+
+
 def esquecer_lidos(conv_id) -> None:
     """O conteúdo lido saiu do contexto do modelo (resumo, retroceder): editar pede ler de novo."""
     _LIDOS_CONVERSA.get(str(conv_id), {}).clear()

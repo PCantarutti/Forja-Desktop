@@ -184,3 +184,52 @@ def test_sem_visao_nenhuma_imagem_vai_ao_modelo(tmp_path):
     sem = agent.build_history(msgs, "native", caps={"tools"}, prefixo_estavel=True)
     assert not tem_imagem(sem)
     assert "não tem visão" in sem[1]["content"]  # o anexo do usuário vira nota
+
+
+def _leitura(i, caminho, conteudo="y" * 3000, nome="read_file"):
+    chamada = db.Message(id=i, role="assistant", content="",
+                         tool_calls=[{"id": f"c{i}", "name": nome, "arguments": {"path": caminho}}])
+    return [chamada, db.Message(id=i + 1, role="tool", content=conteudo, tool_call_id=f"c{i}", name=nome,
+                                status="ok")]
+
+
+def test_leitura_podada_deixa_de_contar_como_lida():
+    """A poda encurta a leitura antiga; a guarda não pode deixar o modelo reescrever de memória o que já não vê."""
+    msgs = [db.Message(id=1, role="user", content="faça")]
+    msgs += _leitura(10, "velho.py")                         # lido no começo e nunca mais: sai
+    msgs += _leitura(12, "relido.py")                        # lido no começo...
+    msgs += _leitura(14, "pequeno.py", conteudo="curto")     # abaixo de 2k: a poda não encurta, fica
+    msgs += _leitura(16, "escrito.py")                       # lido e depois escrito: viu o que escreveu, fica
+    for i in range(18, 18 + 2 * 9, 2):
+        msgs += _leitura(i, f"outro{i}.py")
+    msgs += _leitura(40, "escrito.py", conteudo="Arquivo editado", nome="edit_file")
+    msgs += _leitura(42, "relido.py")                        # ...e relido no fim: fica
+    msgs += _leitura(44, "ultimo.py")
+    _, podado_ate = agent.zona_podada(msgs)
+    assert podado_ate  # há zona podada
+    fora = agent.leituras_podadas(msgs)
+    assert "velho.py" in fora
+    assert not {"relido.py", "pequeno.py", "escrito.py", "ultimo.py"} & fora
+
+
+def test_esquecer_arquivos_tira_da_lista_de_lidos(tmp_path):
+    from app import tools
+    (tmp_path / "a.py").write_text("x", encoding="utf-8")
+    tok = tools.LIDOS.set({})
+    try:
+        tools.marcar_lido(tmp_path / "a.py")
+        assert tools.LIDOS.get()
+        tools.esquecer_arquivos(tmp_path, ["a.py", "../fora.py"])  # caminho inválido é ignorado
+        assert tools.LIDOS.get() == {}
+    finally:
+        tools.LIDOS.reset(tok)
+
+
+def test_poda_desligavel_nas_configuracoes():
+    from app import config, settings
+    settings.update({"poda": False})
+    try:
+        assert config.PODA is False and settings.public()["poda"] is False
+    finally:
+        settings.update({"poda": True})
+    assert config.PODA is True
