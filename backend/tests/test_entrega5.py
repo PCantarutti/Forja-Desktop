@@ -302,7 +302,10 @@ def test_chat_mode_sends_only_web_and_memory_tools(monkeypatch):
     "docker system prune -f", "npm run build && del dist", "$(rm -rf /)", "shutdown /s",
     "Remove-Item dist -Recurse", "chmod 777 .", "taskkill /F /IM python.exe", "npm publish",
     # embrulhados em outro comando
-    "cmd /c del a.txt", 'bash -c "rm -rf build"', "ls | xargs rm", "echo `rm -rf x`", "format C:",
+    "cmd /c del /s a.txt", 'bash -c "rm -rf build"',
+    # apagar fora da pasta, a pasta toda ou o .git continua perguntando
+    "Remove-Item C:/x.txt", "rm ../a.txt", "rm ~/a", "Remove-Item $env:TEMP/x", "rm *", "Remove-Item .",
+    "rm .git/config", "Remove-Item -r dist", "rm -f -r build", "Remove-Item -Recurse -Force x.txt", "rm", "ls | xargs rm", "echo `rm -rf x`", "format C:",
     "find . -name '*.log' -delete", "find . -exec rm {} ;", "Get-ChildItem *.tmp | Remove-Item",
 ])
 def test_destructive(cmd):
@@ -315,6 +318,10 @@ def test_destructive(cmd):
     # o nome perigoso como argumento, não como programa (falsos positivos da revisão de 2026-12-06)
     "npm run format", "ruff format .", "dotnet format", "pytest -k del", 'git commit -m "add del button"',
     "npx prettier --write src", "git log --format=%H",
+    # arquivo solto na pasta de trabalho (conversa 310: limpeza da saída do npm test parava o bypass)
+    "Remove-Item test-out.txt, build-out.txt -ErrorAction SilentlyContinue; echo ok", "rm -f out.log",
+    "npm test 2>&1 | Out-File t.txt; Get-Content t.txt -Tail 8; Remove-Item t.txt", "del ./tmp/a.txt",
+    "Remove-Item -Path b.txt -Force", "rm *.log",
 ])
 def test_not_destructive(cmd):
     assert not policy.destructive_command(cmd)

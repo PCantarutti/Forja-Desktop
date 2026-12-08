@@ -153,7 +153,7 @@ def test_destrutivo_nunca_passa_pelo_revisor(monkeypatch):
 
 def test_maestro_nunca_espera_clique_no_destrutivo(monkeypatch):
     """Conversa 206: Workers parados a noite toda num card de `rm -f`. No Maestro quem decide é o revisor."""
-    eventos = _roda_auto(monkeypatch, '{"risk":"low","decision":"allow"}', "rm -f saida.cache.json",
+    eventos = _roda_auto(monkeypatch, '{"risk":"low","decision":"allow"}', "rm -rf saida.cache",
                          mode="maestro", permission="bypass")
     assert not [e for e in eventos if e["type"] == "approval_request"]
     res = next(e["message"] for e in eventos if e["type"] == "tool_result")

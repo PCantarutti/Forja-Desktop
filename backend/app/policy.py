@@ -130,16 +130,43 @@ EMBRULHA = {"cmd", "cmd.exe", "/c", "/k", "/s", "powershell", "powershell.exe", 
             "time", "exec", "call", "start", "nice", "-r", "&"}
 
 
+# Apagar ARQUIVO solto dentro da pasta de trabalho (o `Remove-Item test-out.txt` que o agente usa para
+# limpar a saída de teste) não é destrutivo: parava o Ignorar permissões a cada `npm test` (conversa 310,
+# 2026-12-08). Recursivo, caminho absoluto, `..`, variável, curinga puro ou `.git` seguem perguntando.
+APAGA_ARQUIVO = {"rm", "del", "erase", "remove-item"}
+OPCAO_COM_VALOR = {"-erroraction", "-ea", "-warningaction", "-wa", "-filter", "-include", "-exclude"}
+ALVO_PROIBIDO = re.compile(r"^([\\/~$%]|[a-z]:)|(^|[\\/])\.\.([\\/]|$)|(^|[\\/])\.git([\\/]|$)|^[*?.]+$", re.I)
+
+
+def _apaga_so_arquivo_local(args: list[str]) -> bool:
+    alvos, pula = [], False
+    for t in args:
+        if pula:
+            pula = False
+            continue
+        low = t.lower()
+        if low.startswith("-") or low.startswith("/"):
+            if low in OPCAO_COM_VALOR:
+                pula = True
+            elif low in ("/s", "/q/s") or low.startswith(("--rec", "-rec")) or (re.fullmatch(r"-[a-z]{1,3}", low) and "r" in low):
+                return False  # recursivo
+            continue
+        alvos += [a for a in t.split(",") if a]
+    # só alvo com cara de arquivo (nome.ext): `del dist` numa pasta esvazia a pasta
+    return bool(alvos) and not any(ALVO_PROIBIDO.search(a) or "." not in re.split(r"[\\/]", a)[-1].strip(".")
+                                   for a in alvos)
+
+
 def _trecho_destrutivo(trecho: str) -> bool:
     try:
         crus = shlex.split(trecho, posix=False)
     except ValueError:
         crus = trecho.split()
     toks = [t.strip("\"'") for t in crus]
-    for t in toks:
+    for i, t in enumerate(toks):
         nome = t.lstrip("(`").removeprefix("$(").rstrip(")`")
         if _PALAVRA_DESTRUTIVA.match(nome):
-            return True
+            return not (nome.lower() in APAGA_ARQUIVO and _apaga_so_arquivo_local(toks[i + 1:]))
         if " " in t:  # bash -c "rm -rf x", cmd /c "del a": o comando de dentro
             return destructive_command(t)
         if nome.lower() not in EMBRULHA:
