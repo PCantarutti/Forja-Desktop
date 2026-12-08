@@ -14,6 +14,14 @@ def test_base_nao_depende_do_modo_nem_do_plano():
     assert "Aceitar edições" in aprovado and "1. y" in aprovado
 
 
+def test_fora_do_plano_proibe_planejar():
+    # conversa 308: Qwen4 no Manual chamou exit_plan_mode por conta própria (a ferramenta fica sempre no catálogo)
+    manual = agent.contexto_runtime("manual", None, False, ["read_file", "exit_plan_mode"])
+    assert "Modo Plano DESLIGADO" in manual
+    assert "DESLIGADO" not in agent.contexto_runtime("plan", None, False, ["exit_plan_mode"])
+    assert "SÓ no modo Plano" in agent.EXIT_PLAN.description
+
+
 def test_contexto_so_e_regravado_quando_muda(monkeypatch):
     prefixos = []
 

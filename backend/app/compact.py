@@ -15,6 +15,7 @@ from .parsing import split_think
 
 KEEP_TURNS = 2
 MAX_RESULT_CHARS = 1500
+MAX_USER_DEPOIS = 2000  # pedido mantido depois do corte, mostrado ao resumidor só para alinhar o checkpoint
 # Poda sem modelo, antes de gastar uma chamada de resumo (DeepSeek Harness, compaction-tool-result-pruner):
 # resultado de ferramenta antigo e grande fica com cabeça e cauda.
 PODA_ACIMA = 8192
@@ -33,8 +34,10 @@ def podar(texto: str) -> str:
 def retomada(resumo: str) -> str:
     """Como o resumo entra no histórico mandado ao modelo."""
     return ("Este é um checkpoint gerado automaticamente, que condensa uma parte anterior da conversa para "
-            "liberar contexto. Trate o que ele registra como fato estabelecido e siga a partir dele sem "
-            "repeti-lo. Continue a tarefa direto das mensagens seguintes, sem comentar este checkpoint.\n\n"
+            "liberar contexto. O que ele registra já aconteceu: siga a partir dele sem repeti-lo. As mensagens "
+            "depois dele são a conversa real e valem mais: se uma delas responde, muda ou cancela algo do "
+            "checkpoint (uma pergunta \"posso seguir?\" já respondida, uma pendência já feita), vale a mensagem. "
+            "Continue a tarefa direto do pedido mais recente, sem comentar este checkpoint.\n\n"
             f"<resumo-compactado>\n{resumo}\n</resumo-compactado>")
 
 
@@ -58,9 +61,12 @@ def split_point(msgs) -> int | None:
 
 
 def transcript(msgs, until: int, max_chars: int) -> str:
+    """O que vai ao modelo que resume: o resumo anterior, o trecho a condensar e — só para alinhar o checkpoint —
+    os pedidos do usuário que ficam inteiros depois do corte. Sem eles o resumo de 07/12/2026 (conversa 308) fechou
+    com "aguardando confirmação para a Etapa 4" logo antes de um "Siga para a etapa 4" que ele não via."""
     prev = last_summary(msgs)
     covered = prev[1] if prev else 0
-    lines = [f"[Resumo anterior]\n{prev[0]}"] if prev else []
+    lines = []
     for m in msgs:
         if m.id <= covered or m.id > until or m.role == "event":
             continue
@@ -73,8 +79,36 @@ def transcript(msgs, until: int, max_chars: int) -> str:
                 lines.append(f"ASSISTENTE chamou {c['name']}({json.dumps(c['arguments'], ensure_ascii=False)[:500]})")
         elif m.role == "tool":
             lines.append(f"RESULTADO {m.name} [{m.status}]: {m.content[:MAX_RESULT_CHARS]}")
-    text = "\n\n".join(lines)
-    return text[-max_chars:]  # se ainda for grande, fica com o fim (mais recente)
+    cabeca = f"[Resumo anterior]\n{prev[0]}\n\n" if prev else ""
+    depois = []  # o que fica inteiro depois do corte, comprimido: pedidos inteiros, ações em uma linha, sem resultados
+    for m in msgs:
+        if m.id <= until or m.role == "event":
+            continue
+        if m.role == "user":
+            depois.append(f"USUÁRIO: {m.content[:MAX_USER_DEPOIS]}")
+        elif m.role == "assistant":
+            if m.content:
+                depois.append(f"ASSISTENTE: {m.content[:300]}")
+            depois += [f"ASSISTENTE chamou {c['name']}({json.dumps(c['arguments'], ensure_ascii=False)[:150]})"
+                       for c in m.tool_calls or []]
+        elif m.role == "tool":
+            depois.append(f"RESULTADO {m.name} [{m.status}]")
+    cauda = "\n".join(depois)
+    if len(cauda) > max_chars // 4:  # turno enorme depois do corte: o fim é o que importa para o Próximo passo
+        cauda = "[...]\n" + cauda[-(max_chars // 4):]
+    cauda = ("\n\n[CONTINUAÇÃO — estas mensagens seguem inteiras no histórico depois do checkpoint; aqui vão comprimidas "
+             "só para você saber o que já foi respondido e feito. Não as resuma]\n" + cauda) if depois else ""
+    # Estourou: sai o começo do trecho, nunca o resumo anterior (carrega tudo o que veio antes) nem a cauda; os
+    # pedidos do usuário do pedaço cortado continuam, que são o que o checkpoint mais precisa guardar.
+    sobra = max(max_chars - len(cabeca) - len(cauda), 2000)
+    cortados = []
+    while lines and len("\n\n".join(cortados + lines)) > sobra:
+        linha = lines.pop(0)
+        if linha.startswith("USUÁRIO: "):
+            cortados.append(linha[:MAX_USER_DEPOIS])
+    if cortados:
+        cortados.insert(0, "[Começo do trecho omitido por tamanho; os pedidos do usuário dele seguem abaixo]")
+    return cabeca + "\n\n".join(cortados + lines) + cauda
 
 
 # Modelo estruturado do DeepSeek Harness (compaction-basic/summarizer.ts), traduzido. Seção fixa em vez
@@ -85,6 +119,9 @@ Escreva EXATAMENTE a estrutura Markdown abaixo, com todas as seções, nesta ord
 
 ## Pedido e intenção
 - [objetivos do usuário, originais e como evoluíram; cite literalmente quando a redação importa]
+
+## Mensagens do usuário
+- [TODAS as mensagens do usuário, em ordem, literais (as longas, com o essencial literal e o resto condensado); as de um resumo anterior já concluídas podem virar uma linha]
 
 ## Conceitos técnicos
 - [tecnologias, frameworks, padrões e convenções em jogo]
@@ -99,10 +136,10 @@ Escreva EXATAMENTE a estrutura Markdown abaixo, com todas as seções, nesta ord
 - [o que foi pedido explicitamente e ainda não foi feito]
 
 ## Trabalho atual
-- [exatamente o que estava em andamento neste ponto]
+- [exatamente o que estava em andamento neste ponto; se houve update_tasks, a última lista inteira, com o status de cada item]
 
 ## Próximo passo
-- [a próxima ação, alinhada ao pedido mais recente, ou "(nenhum)"]
+- [a próxima ação, alinhada ao pedido mais recente, com a frase literal do usuário que a pede, ou "(nenhum)"]
 
 ## Contexto crítico
 - [decisões e motivos, restrições, preferências do usuário, dúvidas abertas, dados necessários para continuar]
@@ -112,6 +149,8 @@ Regras:
 - Registre com fidelidade o que o usuário pediu e corrigiu, principalmente as correções.
 - Não mencione este pedido de resumo nem que o contexto foi compactado.
 - Escreva só o checkpoint: não chame ferramenta nem faça mais nada.
+- Se vier uma [CONTINUAÇÃO], ela NÃO entra no checkpoint (o modelo vai lê-la inteira logo depois), mas manda nele: o que ela já responde ou já fez não fica como "aguardando confirmação", dúvida aberta nem Pendência, e o Próximo passo segue o pedido mais recente dela, descontado o que ela mostra já feito.
+- Não invente: nada que não esteja na conversa (pedido, resposta do usuário, arquivo, resultado de teste).
 - Se a conversa começar com um [Resumo anterior], ele é um checkpoint ANTERIOR. Não o copie inteiro: mantenha o que ainda vale, descarte o que ficou velho e funda o novo num resumo só, com a mesma estrutura.
 - Escreva no idioma da conversa."""
 

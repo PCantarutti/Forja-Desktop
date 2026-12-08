@@ -124,6 +124,7 @@ type Live = {
     /** Geração em curso, em segundos decorridos — para remontar o contador de t/s ao reabrir. */
     geracao: { segundos: number; segundos_gerando: number; tokens: number } | null;
     paused?: boolean;
+    tasks?: Task[];  // lista do update_tasks do turno, para não sumir ao reabrir
   } | null;
 };
 
@@ -933,6 +934,7 @@ export default function App() {
         : null;
       setDraft(run.draft);
       setSent(run.sent);
+      setLiveTasks(run.tasks?.length ? run.tasks : null);
       setApprovals(Object.fromEntries(run.approvals.map((a) => [a.call.id, { preview: a.preview, suggest: a.suggest, nota: a.nota, tool: a.call.name }])));
       // Aprovação pedida por um subagente: recria o passo dentro do bloco da delegação.
       const subs: Record<string, SubState> = {};

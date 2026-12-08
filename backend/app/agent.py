@@ -81,6 +81,8 @@ PLAN_FORMAT = ("Formato do plano, nesta ordem: '## Contexto' (o que você achou 
                "nunca implementação. Sem repetir o pedido.")
 EXIT_PLAN = Tool(
     "exit_plan_mode",
+    "SÓ no modo Plano (o contexto de execução diz 'MODO PLANO ATIVO'); em qualquer outro modo é recusada: "
+    "não escreva plano para aprovação, execute o pedido. "
     "Apresenta o plano ao usuário e pede autorização para executar. Só chame quando terminar de investigar. "
     "Markdown com as seções Contexto, Abordagem, Passos, Verificação, Riscos e dúvidas: tabela nos Passos "
     "quando forem vários arquivos, caminhos e comandos em código inline.",
@@ -276,7 +278,10 @@ class Run:
     def snapshot(self) -> dict:
         return {"run_id": self.id, "cursor": len(self.events), "draft": self.draft, "sent": self.sent,
                 "approvals": list(self.approvals.values()), "geracao": self._geracao_agora(),
-                "paused": self.paused}
+                "paused": self.paused,
+                # quem reabre a conversa no meio do turno (F5, troca de conversa, compactação longa) via a
+                # lista sumir até o próximo update_tasks: o evento "tasks" dela já tinha passado do cursor
+                "tasks": self.tasks}
 
     @property
     def paused(self) -> bool:
@@ -585,7 +590,10 @@ def contexto_runtime(permission: str, plan: str | None, maestro_mode: bool, name
               f"- Modo de permissão: {MODE_LABEL.get(permission, permission)}."]
     if permission == "plan":
         partes += regras_plano(names)
-    elif plan:  # o plano aprovado acompanha o resto do trabalho, mesmo após compactar
+    elif "exit_plan_mode" in names:
+        partes.append("- Modo Plano DESLIGADO: não monte plano para aprovação nem chame exit_plan_mode, mesmo em "
+                      "pedido grande ou dividido em etapas. Investigue o necessário e execute direto.")
+    if permission != "plan" and plan:  # o plano aprovado acompanha o resto do trabalho, mesmo após compactar
         partes.append("Plano aprovado pelo usuário. Siga-o passo a passo; se precisar desviar, diga o porquê "
                       "antes. Se o pedido atual não tiver relação com ele, ignore-o.\n" + plan)
     if nota := sandbox.nota_para_o_modelo():

@@ -36,7 +36,35 @@ def test_split_point_nothing_to_do():
 def test_transcript_includes_tool_calls_and_results():
     t = compact.transcript(conversation(), until=4, max_chars=10_000)
     assert "USUÁRIO: crie a.py" in t and "chamou write_file" in t and "RESULTADO write_file [ok]" in t
-    assert "b.py" not in t
+    trecho, depois = t.split("[CONTINUAÇÃO")
+    assert "b.py" not in trecho
+    assert "USUÁRIO: agora b.py" in depois and "ASSISTENTE: Feito c.py." in depois
+
+
+def test_transcript_alinha_com_o_pedido_mantido():
+    # conversa 308: o resumo fechou "aguardando confirmação" sem ver o "siga" que ficou depois do corte
+    msgs = [msg(1, "user", "faça a etapa 3"), msg(2, "assistant", "Etapa 3 pronta. Sigo para a 4?"),
+            msg(3, "user", "crie um .md"),
+            msg(4, "assistant", "", tool_calls=[{"id": "w", "name": "write_file", "arguments": {"path": "PLANO.md"}}]),
+            msg(5, "tool", "x" * 5000, tool_call_id="w", name="write_file", status="ok"),
+            msg(6, "user", "Siga para a etapa 4")]
+    assert compact.split_point(msgs) == 2
+    t = compact.transcript(msgs, 2, 10_000)
+    # o .md feito depois do corte aparece (não vira Pendência), sem o conteúdo do resultado
+    assert t.endswith('USUÁRIO: crie um .md\nASSISTENTE chamou write_file({"path": "PLANO.md"})\n'
+                      "RESULTADO write_file [ok]\nUSUÁRIO: Siga para a etapa 4")
+    assert "## Mensagens do usuário" in compact.PROMPT and "valem mais" in compact.retomada("x")
+
+
+def test_transcript_estourado_guarda_resumo_anterior_e_pedidos():
+    msgs = [msg(1, "event", "RESUMO-VELHO", meta={"kind": "summary", "covers_until": 0}),
+            msg(2, "user", "pedido antigo importante"),
+            *[msg(3 + i, "tool", "x" * 1400, name="read_file", status="ok") for i in range(20)],
+            msg(30, "assistant", "fim do trecho"), msg(31, "user", "u1"), msg(32, "user", "u2")]
+    t = compact.transcript(msgs, 30, 6000)
+    assert t.startswith("[Resumo anterior]\nRESUMO-VELHO")  # antes: text[-max:] arrancava justamente o resumo
+    assert "USUÁRIO: pedido antigo importante" in t and "fim do trecho" in t and t.endswith("USUÁRIO: u2")
+    assert len(t) < 6500
 
 
 def test_history_after_summary_starts_with_summary():
@@ -64,8 +92,10 @@ def test_run_buffer_replay_and_snapshot():
         await run.publish({"type": "assistant_start"})
         await run.publish({"type": "token", "text": "Olá"})
         await run.publish({"type": "approval_request", "call": {"id": "c1"}, "preview": None})
+        run.tasks = [{"text": "a", "status": "doing"}]  # quem reabre no meio do turno recebe a lista
         snap = run.snapshot()
         assert snap["cursor"] == 3 and snap["draft"]["content"] == "Olá" and snap["approvals"][0]["call"]["id"] == "c1"
+        assert snap["tasks"] == [{"text": "a", "status": "doing"}]
 
         got = []
 
