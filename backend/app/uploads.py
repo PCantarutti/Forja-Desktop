@@ -211,13 +211,38 @@ def data_url(attachment: dict) -> str | None:
     return f"data:{attachment['mime']};base64,{base64.b64encode(raw).decode()}"
 
 
-def user_message(content: str, attachments: list | None, sem_visao: bool = False) -> dict:
+def _texto_anexo(a: dict) -> str | None:
+    """Texto do anexo para ir direto na mensagem (modo Chat, que não tem read_file)."""
+    p = caminho(a)
+    try:
+        if p.suffix.lower() in documentos.LEITURA:
+            return documentos.extrair(p)
+        if a.get("kind") == "text":
+            return p.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        pass
+    return None
+
+
+def user_message(content: str, attachments: list | None, sem_visao: bool = False, inline: bool = False) -> dict:
     """Mensagem do usuário no formato OpenAI, com imagens como content parts. `sem_visao`: o modelo carregado não
-    recebe imagem (o servidor recusaria o pedido inteiro); elas viram uma nota."""
+    recebe imagem (o servidor recusaria o pedido inteiro); elas viram uma nota. `inline`: o texto dos anexos vai
+    na própria mensagem (Chat: sem read_file, o modelo dizia que não acessa arquivos — conversa 311)."""
     attachments = attachments or []
     images = [a for a in attachments if a.get("kind") == "image"]
     others = [a for a in attachments if a.get("kind") != "image"]
     text = content
+    if inline:
+        # ponytail: metade da janela; arquivo maior que isso é cortado, sem spill (o Chat não lê o resto)
+        limite = config.teto(10**9, 0.5) if config.JANELA.get() else 200_000
+        for a in others:
+            corpo = _texto_anexo(a)
+            if corpo is None:
+                text += NOVA_LINHA * 2 + f"[Anexo {a['name']}: não sai texto dele aqui. Peça ao usuário para colar o conteúdo.]"
+                continue
+            corte = f"\n[... cortado: o arquivo tem {len(corpo)} caracteres e só cabem {limite}]" if len(corpo) > limite else ""
+            text += NOVA_LINHA * 2 + f"[Conteúdo do anexo {a['name']}]\n{corpo[:limite]}{corte}\n[Fim de {a['name']}]"
+        others = []
     dentro = [a for a in others if not a.get("externo")]
     fora = [a for a in others if a.get("externo")]
     if dentro:

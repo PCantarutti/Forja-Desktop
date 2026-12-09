@@ -119,12 +119,15 @@ def test_fetch_url_nao_avisa_em_artigo(monkeypatch):
     assert "Aviso:" not in run_tool("fetch_url", {"url": "https://exemplo.com/materia"})["text"]
 
 
-# ------------------------------------------------ o modo Chat so leva a web
+# ------------------------------------------------ o modo Chat leva web, memoria e documentos
 
-def test_chat_leva_so_as_ferramentas_de_web_e_memoria():
+def test_chat_leva_web_memoria_e_documentos():
     from app import agent
 
-    assert sorted(t.name for t in agent.chat_tools()) == ["fetch_url", "recall", "remember", "web_search"]
+    assert sorted(t.name for t in agent.chat_tools()) == [
+        "edit_document", "edit_spreadsheet", "fetch_url", "preview_document", "read_file", "recall", "remember",
+        "web_search", "write_document", "write_spreadsheet"]
+    assert "write_document" in agent.system_prompt("native", chat=True)
 
 
 def test_chat_respeita_ferramenta_desligada(monkeypatch):

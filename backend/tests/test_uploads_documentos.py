@@ -221,3 +221,14 @@ def test_ocr_remonta_a_fileira_da_tabela(raiz):
     lido = run_tool("read_file", {"path": anexo["path"], "ocr": True}, raiz)
     assert "A-102 | Concluido" in lido, lido
     assert "B-317 | Pendencia" in lido, lido
+
+
+def test_no_chat_o_texto_do_anexo_vai_na_mensagem(raiz, tmp_path):
+    """Chat não tem read_file: o modelo dizia que não acessa arquivos (conversa 311)."""
+    txt = tmp_path / "transcricao.txt"
+    txt.write_text("[00:01] Oi Pedro\n[00:59] tchau", encoding="utf-8")
+    anexo = uploads.referenciar(str(txt), raiz)
+    msg = uploads.user_message("resuma", [anexo], inline=True)["content"]
+    assert "[00:59] tchau" in msg and "read_file" not in msg
+    pdf = uploads.save("r.pdf", pdf_com_texto("conteudo"), "application/pdf", raiz)
+    assert "conteudo" in uploads.user_message("resuma", [pdf], inline=True)["content"]

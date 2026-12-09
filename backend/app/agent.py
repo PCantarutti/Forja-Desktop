@@ -625,8 +625,7 @@ def prompt_base(via: str, caps: set[str] | None = None, exclude: set[str] | None
         return _extra(_com_schemas("\n".join([
             "Você é o Forja, um assistente no modo Chat.",
             f"Hoje é {date.today():%d/%m/%Y}.",
-            f"Ferramentas disponíveis: {', '.join(t.name for t in web) or 'nenhuma'}. Você NÃO acessa "
-            "arquivos nem executa comandos.",
+            f"Ferramentas disponíveis: {', '.join(t.name for t in web) or 'nenhuma'}. Você NÃO executa comandos.",
             "Regras:",
             "- Pergunta sobre fato atual (notícia, cotação, preço, versão, evento) ou sobre algo posterior ao "
             "seu treino: CHAME web_search antes de responder. Nunca diga que não tem acesso à internet.",
@@ -642,6 +641,12 @@ def prompt_base(via: str, caps: set[str] | None = None, exclude: set[str] | None
             "- Pedido de código: escreva o código completo na resposta, em bloco de código. Só sugira o modo "
             "Agente se o usuário quiser que você grave ou altere arquivos no projeto dele.",
             *([REGRA_MEMORIA] if any(t.name == "remember" for t in web) else []),
+            *(["- Arquivo anexado pelo usuário: o conteúdo já vem na mensagem, entre [Conteúdo do anexo] e [Fim]. "
+               "Leia tudo antes de responder.",
+               "- Pedido de documento (.docx, .pdf, .pptx) é write_document; planilha (.xlsx, .csv) é "
+               "write_spreadsheet. O arquivo aparece para o usuário no chat. Para alterar um que já existe, use "
+               "edit_document/edit_spreadsheet; depois de gerar, confira com read_file."]
+              if any(t.name == "write_document" for t in web) else []),
             "- " + NO_COUNTING,
             "Responda no idioma do usuário.",
         ]), via, web))
@@ -972,7 +977,10 @@ def leitura_no_plano(name: str, args: dict) -> bool:
     return name == "run_command" and policy.safe_command(str(args.get("command") or ""))
 
 
-CHAT_TOOLS = ("web_search", "fetch_url", "remember", "recall")
+# Documentos: o usuário anexa um Word/Excel/PDF no Chat e pede outro de volta. Gravam na pasta padrão (~/Forja);
+# o card do arquivo gerado é o mesmo do modo Agente. read_file: conferir o que gerou, ler anexo grande.
+CHAT_TOOLS = ("web_search", "fetch_url", "remember", "recall", "read_file", "write_document", "write_spreadsheet",
+              "edit_document", "edit_spreadsheet", "preview_document")
 
 
 def chat_tools(caps: set[str] | None = None) -> list[Tool]:
@@ -1192,7 +1200,8 @@ def build_history(msgs: list[db.Message], via: str, caps: set[str] | None = None
         if m.role != "tool":
             flush()
         if m.role == "user":
-            out.append(uploads.user_message(m.content, (m.meta or {}).get("attachments"), sem_visao=sem_visao))
+            out.append(uploads.user_message(m.content, (m.meta or {}).get("attachments"), sem_visao=sem_visao,
+                                                inline=chat))
         elif m.role == "event" and (m.meta or {}).get("to_model"):
             if contexto and (m.meta or {}).get("kind") == "contexto" and vigente and m.id != vigente.id:
                 continue
@@ -2607,6 +2616,11 @@ async def _run_call(conv_id: int, call: dict, req: RunRequest, run: Run, caps: s
         return
     mode_now = run.permission
     needs_approval, rule = policy.decide(tool, args, run.permission)
+    if (needs_approval and req.mode == "chat" and name in ("write_document", "write_spreadsheet", "preview_document")
+            and not args.get("sobrescrever")):
+        # Chat: arquivo NOVO pedido pelo usuário não precisa de card (o _destino recusa por cima de existente).
+        # Editar um que já existe (edit_*) ou sobrescrever continua perguntando.
+        needs_approval, rule = False, "Chat: documento novo"
     if decisao == "pergunta":  # o hook pediu que o usuário decida, mesmo num modo que aprovaria sozinho
         needs_approval, rule = True, None
         meta["hook"] = motivo

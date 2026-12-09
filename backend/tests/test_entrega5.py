@@ -263,11 +263,12 @@ def test_conversation_kind_defaults_to_agent():
         assert c.kind == "agent"
 
 
-def test_chat_mode_sends_only_web_and_memory_tools(monkeypatch):
-    """O Chat não mexe em arquivos nem no shell, mas busca na web e guarda o que sabe do usuário."""
+def test_chat_mode_sends_only_web_memory_and_document_tools(monkeypatch):
+    """O Chat não roda shell nem mexe em código, mas busca na web, guarda o que sabe do usuário e gera documentos."""
 
     async def fake_stream(provider, model, messages, tools, num_ctx, effort=None, **kw):
-        assert sorted(t["function"]["name"] for t in tools) == ["fetch_url", "recall", "remember", "web_search"]
+        assert sorted(t["function"]["name"] for t in tools) == sorted(agent.CHAT_TOOLS)
+        assert not {"write_file", "edit_file", "run_command"} & {t["function"]["name"] for t in tools}
         assert "web_search" in messages[0]["content"]
         yield "content", "oi"
         yield "done", {"tool_calls": []}
@@ -291,8 +292,7 @@ def test_chat_mode_sends_only_web_and_memory_tools(monkeypatch):
 
     events = asyncio.run(scenario())
     sent = next(e for e in events if e["type"] == "tools_sent")
-    assert sorted(t["name"] for t in sent["tools"]) == ["fetch_url", "recall", "remember", "web_search"]
-    assert all(not t["mutating"] for t in sent["tools"])  # nada no Chat pede aprovação
+    assert sorted(t["name"] for t in sent["tools"]) == sorted(agent.CHAT_TOOLS)
 
 
 # ------------------------------------------------ comandos destrutivos (nem o bypass libera)
