@@ -239,7 +239,10 @@ SPILL_TAIL = 6_000
 
 
 def spill(texto: str, nome: str) -> str:
-    limite = config.teto(SPILL_CHARS, 0.25)  # E4: numa janela de 8k, ~6k caracteres
+    # E4: 25% da janela — numa de 8k, ~6k caracteres. O SPILL_CHARS não é teto: com 131k cortava em 24k um
+    # arquivo de 55k que cabia folgado, e o modelo resumia uma reunião sem ler o meio (conversa 313).
+    janela = int((config.JANELA.get() or 0) * 0.25 * config.CHARS_POR_TOKEN * config.FATOR_TETOS)
+    limite = max(config.teto(SPILL_CHARS, 0.25), janela)
     if len(texto) <= limite:
         return texto
     cabeca, cauda = limite * 2 // 3, limite // 4

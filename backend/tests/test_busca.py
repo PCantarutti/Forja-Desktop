@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from app import busca, tools  # noqa: F401  (busca registra glob/grep)
+from app import busca, config, tools  # noqa: F401  (busca registra glob/grep)
 from app.tools import LIDOS, ToolError, esquecer_lidos, lidos_da_conversa, run_tool, spill
 
 
@@ -119,6 +119,21 @@ def test_spill_guarda_o_inteiro_e_o_read_file_le_de_la(ws):
     assert "linha 4999" in out
     assert "linha 9999" in run_tool("grep", {"pattern": "linha 9999$", "path": caminho}, ws)
     assert spill("pouco", "t/c2") == "pouco"
+
+
+def test_spill_cresce_com_a_janela(ws):
+    # conversa 313: transcrição de 55k cortada em 24k com janela de 131k
+    texto = "x" * 55_000
+    tok = config.JANELA.set(131_072)
+    try:
+        assert spill(texto, "t/c3") == texto
+    finally:
+        config.JANELA.reset(tok)
+    tok = config.JANELA.set(8_192)
+    try:
+        assert "Resultado completo em:" in spill(texto, "t/c4")
+    finally:
+        config.JANELA.reset(tok)
 
 
 def test_read_file_avisa_fim_e_continuacao(ws):
