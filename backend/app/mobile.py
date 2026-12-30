@@ -306,7 +306,7 @@ def _porteiro(app):
             headers = dict(scope["headers"])
             dado = headers.get(b"x-forja-token", b"").decode() or \
                 parse_qs(scope.get("query_string", b"").decode()).get("t", [""])[0]
-            from . import financas   # o IPorte só alcança o proxy de IA dele (ver main.fronteira)
+            from . import financas   # IPorte e MoneyFarm só alcançam o proxy de IA (ver main.fronteira)
             ok = secrets.compare_digest(dado, token()) or (
                 scope["path"].startswith("/api/iporte/v1/") and financas.token_ok(dado))
             if not scope["path"].startswith("/api/") or not ok:

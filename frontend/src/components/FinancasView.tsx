@@ -10,12 +10,13 @@ import { ArrowUp, Plus, Refresh, Search, Trash, X } from "./icons";
 
 /** Finanças: os dados do IPorte (Supabase, login do próprio usuário) com números calculados no backend
  *  (financas.agregados), os lançamentos do app (transação, conta, investimento, revisão de notificações) gravados
- *  no mesmo Supabase, e um chat com a IA do Forja que lembra a conversa. O IPorte pareado por QR usa a IA daqui
- *  para classificar notificações; cada uso muda `carimbo` (activity.iporte) e a tela recarrega. */
+ *  no mesmo Supabase, e um chat com a IA do Forja que lembra a conversa. O IPorte e o MoneyFarm pareados por QR
+ *  usam a IA daqui para classificar notificações; cada uso muda `carimbo` (activity.iporte) e a tela recarrega.
+ *  O MoneyFarm guarda tudo no celular: para ele a tela só tem a Conexão (QR e modelo). */
 
 type Msg = { papel: "user" | "assistant"; texto: string; rotulo?: string | null; quando: number; modelo?: string };
 type Estado = { conectado: boolean; email: string | null; url: string; tem_projeto: boolean; dispositivo: string | null;
-  modelo: { provider: string; model: string } | null; uso: number; chat: Msg[] };
+  modelo: { provider: string; model: string } | null; uso: number; moneyfarm: boolean; chat: Msg[] };
 type Mes = { mes: string; receitas: number; despesas: number };
 type ContaL = { id: string; nome: string; kind: string; fecha: number | null; vence: number | null; limite: number | null };
 type CatL = { id: string; nome: string; tipo: string; cor: string | null };
@@ -45,6 +46,7 @@ type Dados = {
   investimentos_lista: InvL[];
   revisao: Rev[];
 };
+type AppFin = "moneyfarm" | "iporte";
 type Par = { tipo: string; url: string | null; lan: string | null; token: string };
 type Catalogo = { id: string; name: string; models: string[] }[];
 type Tipo = "panorama" | "projecao" | "economia" | "pergunta";
@@ -119,6 +121,7 @@ export default function FinancasView(props: { carimbo?: number; onError: (e: str
     return (
       <div className="flex min-h-0 flex-1 overflow-y-auto bg-bg">
         <Conexao e={e} onError={onError} onPronto={(r) => { setE((a) => a && { ...a, ...r }); setConexao(false); }}
+                 onEstado={(r) => setE((a) => a && { ...a, ...r })}
                  onFechar={e.conectado ? () => setConexao(false) : undefined} />
       </div>
     );
@@ -200,17 +203,11 @@ function Chat(props: { e: Estado; setE: React.Dispatch<React.SetStateAction<Esta
   const { e, setE, onError } = props;
   const [pergunta, setPergunta] = useState("");
   const [rodando, setRodando] = useState<{ pedido: Msg; texto: string } | null>(null);
-  const [catalogo, setCatalogo] = useState<Catalogo>([]);
-  const [local, setLocal] = useState<LocalModel[]>([]);
   const [ajustes, setAjustes] = useState(false);
   const cancelar = useRef<AbortController | null>(null);
   const fim = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    api.get<Catalogo>("/catalog").then(setCatalogo).catch(() => {});
-    api.get<{ models: LocalModel[] }>("/local").then((r) => setLocal(r.models.filter((m) => m.kind === "chat"))).catch(() => {});
-    return () => cancelar.current?.abort();
-  }, []);
+  useEffect(() => () => cancelar.current?.abort(), []);
   useEffect(() => { fim.current?.scrollIntoView({ block: "end" }); }, [e.chat.length, rodando?.texto]);
 
   const enviar = (tipo: Tipo, texto = "") => {
@@ -226,13 +223,6 @@ function Chat(props: { e: Estado; setE: React.Dispatch<React.SetStateAction<Esta
       .finally(() => api.get<Estado>("/financas").then(setE).catch(() => {}).finally(() => setRodando(null)));
   };
 
-  const opcoes = [
-    ...local.map((m) => ({ grupo: "IA local", provider: "local", model: m.name })),
-    ...catalogo.filter((p) => p.id !== "local").flatMap((p) => p.models.map((m) => ({ grupo: p.name, provider: p.id, model: m }))),
-  ];
-  if (e.modelo && !opcoes.some((o) => o.provider === e.modelo!.provider && o.model === e.modelo!.model))
-    opcoes.push({ grupo: "Escolhido", ...e.modelo });
-  const grupos = [...new Set(opcoes.map((o) => o.grupo))];
   const msgs = rodando ? [...e.chat, rodando.pedido] : e.chat;
 
   return (
@@ -252,21 +242,8 @@ function Chat(props: { e: Estado; setE: React.Dispatch<React.SetStateAction<Esta
       </div>
       {ajustes && (
         <div className="flex flex-col gap-1.5 border-b border-line px-4 py-3">
-          <Caixa rotulo="Modelo">
-            <select className={`${campo} cursor-pointer`} value={e.modelo ? `${e.modelo.provider}|${e.modelo.model}` : ""}
-                    onChange={(ev) => {
-                      const [provider, ...m] = ev.target.value.split("|");
-                      api.put<Estado>("/financas/modelo", { provider, model: m.join("|") }).then((r) => setE((a) => a && { ...a, ...r })).catch((er) => onError(er.message));
-                    }}>
-              <option value="">o do assistente F.O.R.J.A</option>
-              {grupos.map((g) => (
-                <optgroup key={g} label={g}>
-                  {opcoes.filter((o) => o.grupo === g).map((o) => <option key={`${o.provider}|${o.model}`} value={`${o.provider}|${o.model}`}>{o.model.split(/[\\/]/).pop()}</option>)}
-                </optgroup>
-              ))}
-            </select>
-          </Caixa>
-          <p className="text-[11px] leading-relaxed text-faint">Também é o modelo que o IPorte usa para ler as notificações quando está pareado.</p>
+          <SeletorModelo modelo={e.modelo} onEstado={(r) => setE((a) => a && { ...a, ...r })} onError={onError} />
+          <p className="text-[11px] leading-relaxed text-faint">Também é o modelo que o IPorte e o MoneyFarm usam para ler as notificações quando estão pareados.</p>
         </div>
       )}
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-4">
@@ -309,6 +286,40 @@ function Chat(props: { e: Estado; setE: React.Dispatch<React.SetStateAction<Esta
         </form>
       </div>
     </aside>
+  );
+}
+
+/** O modelo das finanças: o do chat daqui e o que os apps pareados usam. */
+function SeletorModelo(props: { modelo: Estado["modelo"]; onEstado: (r: Partial<Estado>) => void; onError: (e: string) => void }) {
+  const { modelo, onEstado, onError } = props;
+  const [catalogo, setCatalogo] = useState<Catalogo>([]);
+  const [local, setLocal] = useState<LocalModel[]>([]);
+  useEffect(() => {
+    api.get<Catalogo>("/catalog").then(setCatalogo).catch(() => {});
+    api.get<{ models: LocalModel[] }>("/local").then((r) => setLocal(r.models.filter((m) => m.kind === "chat"))).catch(() => {});
+  }, []);
+  const opcoes = [
+    ...local.map((m) => ({ grupo: "IA local", provider: "local", model: m.name })),
+    ...catalogo.filter((p) => p.id !== "local").flatMap((p) => p.models.map((m) => ({ grupo: p.name, provider: p.id, model: m }))),
+  ];
+  if (modelo && !opcoes.some((o) => o.provider === modelo!.provider && o.model === modelo!.model))
+    opcoes.push({ grupo: "Escolhido", ...modelo });
+  const grupos = [...new Set(opcoes.map((o) => o.grupo))];
+  return (
+    <Caixa rotulo="Modelo">
+      <select className={`${campo} cursor-pointer`} value={modelo ? `${modelo.provider}|${modelo.model}` : ""}
+              onChange={(ev) => {
+                const [provider, ...m] = ev.target.value.split("|");
+                api.put<Estado>("/financas/modelo", { provider, model: m.join("|") }).then(onEstado).catch((er) => onError(er.message));
+              }}>
+        <option value="">o do assistente F.O.R.J.A</option>
+        {grupos.map((g) => (
+          <optgroup key={g} label={g}>
+            {opcoes.filter((o) => o.grupo === g).map((o) => <option key={`${o.provider}|${o.model}`} value={`${o.provider}|${o.model}`}>{o.model.split(/[\\/]/).pop()}</option>)}
+          </optgroup>
+        ))}
+      </select>
+    </Caixa>
   );
 }
 
@@ -726,24 +737,46 @@ function FormMovimento(props: { d: Dados; inv: InvL; tipo: "aporte" | "resgate";
   );
 }
 
-// ------------------------------------------------------------------ conexão: QR do IPorte + login
+// ------------------------------------------------------------------ conexão: QR do MoneyFarm ou do IPorte + login
 
-function Conexao(props: { e: Estado; onError: (e: string) => void; onPronto: (r: Partial<Estado>) => void; onFechar?: () => void }) {
+const APPS_FIN: Record<AppFin, { nome: string; intro: string; onde: string; link: string }> = {
+  moneyfarm: { nome: "MoneyFarm", link: "moneyfarm:///voce/forja?c=", onde: "No MoneyFarm: Você → Capi e IA → Parear com o Forja.",
+    intro: "O MoneyFarm guarda tudo no celular, sem conta nem login. Pareado, ele usa a IA deste PC só para ler os avisos do banco e entender cada lançamento." },
+  iporte: { nome: "IPorte", link: "iporte://parear-forja?c=", onde: "No IPorte: Ajustes → Inteligência artificial → Parear com o Forja.",
+    intro: "Conecte o IPorte para ver suas contas aqui e pedir análises, projeções e dicas de economia à IA. Pareado, o IPorte também usa a IA deste PC para ler as notificações do banco e lançar as transações." },
+};
+
+function Conexao(props: { e: Estado; onError: (e: string) => void; onPronto: (r: Partial<Estado>) => void;
+  onEstado: (r: Partial<Estado>) => void; onFechar?: () => void }) {
   const { e, onError } = props;
-  const [par, setPar] = useState<Par | null>(null);
+  const [app, setApp] = useState<AppFin>(!e.moneyfarm && (e.conectado || e.dispositivo) ? "iporte" : "moneyfarm");
+  const info = APPS_FIN[app];
+  const [lido, setPar] = useState<Par | null>(null);
+  const par = lido?.tipo === `forja-${app}` ? lido : null;   // resposta atrasada do outro app nunca vira QR deste
   const [email, setEmail] = useState(e.email ?? "");
   const [senha, setSenha] = useState("");
   const [entrando, setEntrando] = useState(false);
   const [erro, setErro] = useState("");
-  useEffect(() => { api.get<Par>("/iporte/pareamento").then(setPar).catch((er) => onError(er.message)); }, [onError]);
-  // o IPorte manda e-mail e projeto pelo /iporte/v1/hello: com a tela aberta, o formulário preenche sozinho
+  // relê de tempos em tempos: ligar a rede local ou trocar o acesso na aba Celular muda o QR com esta tela aberta
   useEffect(() => {
+    const ler = () => api.get<Par>(`/iporte/pareamento?app=${app}`).then(setPar);
+    ler().catch((er) => onError(er.message));
+    const t = setInterval(() => ler().catch(() => {}), 10000);
+    return () => clearInterval(t);
+  }, [app, onError]);
+  // o IPorte manda e-mail e projeto pelo /iporte/v1/hello: com a tela aberta, o formulário preenche sozinho
+  // (o MoneyFarm não tem hello: o primeiro ping dele é que marca "pareado")
+  useEffect(() => {
+    if (app === "moneyfarm") {
+      const t = setInterval(() => api.get<Estado>("/financas").then(props.onEstado).catch(() => {}), 3000);
+      return () => clearInterval(t);
+    }
     if (e.tem_projeto) return;
     const t = setInterval(() => api.get<Estado>("/financas").then((r) => {
       if (r.tem_projeto) { props.onPronto(r); setEmail((x) => x || r.email || ""); }
     }).catch(() => {}), 3000);
     return () => clearInterval(t);
-  }, [e.tem_projeto]);
+  }, [app, e.tem_projeto]);
 
   const entrar = () => {
     setEntrando(true);
@@ -752,6 +785,7 @@ function Conexao(props: { e: Estado; onError: (e: string) => void; onPronto: (r:
       .then((r) => { setSenha(""); props.onPronto(r); })
       .catch((er) => setErro(er.message)).finally(() => setEntrando(false));
   };
+  const pareado = app === "moneyfarm" ? e.moneyfarm && "MoneyFarm" : e.dispositivo;
   const conteudo = par && JSON.stringify(par);
   const qr = conteudo && (par!.url || par!.lan) ? (() => { const q = qrcode(0, "M"); q.addData(conteudo); q.make(); return q.createSvgTag({ cellSize: 5, margin: 0 }); })() : "";
 
@@ -761,9 +795,9 @@ function Conexao(props: { e: Estado; onError: (e: string) => void; onPronto: (r:
         <div>
           <h2 className="text-[20px] font-semibold text-fg">Finanças</h2>
           <p className="mt-1 max-w-[560px] text-[13px] leading-relaxed text-muted">
-            Conecte o IPorte para ver suas contas aqui e pedir análises, projeções e dicas de economia à IA. Pareado, o
-            IPorte também usa a IA deste PC para ler as notificações do banco e lançar as transações.
+            {info.intro}
           </p>
+          <div className="mt-3 flex"><Segmentos valor={app} onChange={setApp} opcoes={[["moneyfarm", "MoneyFarm"], ["iporte", "IPorte"]]} /></div>
         </div>
         <span className="flex-1" />
         {props.onFechar && <button aria-label="Fechar" className="rounded-[7px] p-1.5 text-faint hover:bg-raised hover:text-fg" onClick={props.onFechar}><X className="size-4" /></button>}
@@ -771,48 +805,70 @@ function Conexao(props: { e: Estado; onError: (e: string) => void; onPronto: (r:
       <div className="grid gap-4 md:grid-cols-2">
         <section className="flex flex-col gap-3 rounded-[14px] border border-line bg-surface p-5">
           <div className="flex items-center gap-2">
-            <Passo n={1} feito={!!e.dispositivo} />
-            <h3 className="text-[13.5px] font-semibold text-fg">Parear o IPorte</h3>
+            <Passo n={1} feito={!!pareado} />
+            <h3 className="text-[13.5px] font-semibold text-fg">Parear o {info.nome}</h3>
           </div>
-          <p className="text-[12.5px] leading-relaxed text-muted">No IPorte: Ajustes → Inteligência artificial → Parear com o Forja.</p>
+          <p className="text-[12.5px] leading-relaxed text-muted">{info.onde}</p>
           {qr ? (
             <div className="self-start rounded-xl bg-white p-3" dangerouslySetInnerHTML={{ __html: qr }} />
-          ) : (
+          ) : par && (
             <CartaoEstado tom="aviso" titulo="Sem endereço para o celular">
-              Ligue a rede local na aba Celular das Configurações, ou o Tailscale neste PC e no celular.
+              Ligue a rede local ou o acesso de fora de casa em Configurações → Celular.
+            </CartaoEstado>
+          )}
+          {par?.lan && !par.url && (
+            <CartaoEstado tom="aviso" titulo="Só na rede local">
+              O {info.nome} só vai alcançar este PC no mesmo Wi-Fi. Para usar fora de casa, escolha o Cloudflare Tunnel
+              ou o Tailscale em Configurações → Celular e leia o QR de novo.
             </CartaoEstado>
           )}
           <p className="font-mono text-[11px] text-faint">{[par?.lan, par?.url].filter(Boolean).join(" · ")}</p>
           <div className="flex flex-wrap gap-2">
-            {conteudo && <button className={botaoEstado} onClick={() => navigator.clipboard.writeText(`iporte://parear-forja?c=${encodeURIComponent(conteudo)}`)}>Copiar link</button>}
-            <Confirma className={botaoEstado} rotulo="Revogar e gerar novo QR" pergunta="O IPorte pareado perde o acesso à IA deste PC. Continuar?"
-                      onSim={() => api.post<Par>("/iporte/rotate").then(setPar).catch((er) => onError(er.message))} />
+            {conteudo && <button className={botaoEstado} onClick={() => navigator.clipboard.writeText(info.link + encodeURIComponent(conteudo))}>Copiar link</button>}
+            <Confirma className={botaoEstado} rotulo="Revogar e gerar novo QR" pergunta={`O ${info.nome} pareado perde o acesso à IA deste PC. Continuar?`}
+                      onSim={() => api.post<Par>(`/iporte/rotate?app=${app}`).then((r) => { setPar(r); props.onEstado(app === "moneyfarm" ? { moneyfarm: false } : { dispositivo: null }); }).catch((er) => onError(er.message))} />
           </div>
-          {e.dispositivo && <p className="text-[12px] text-ok">{e.dispositivo} pareado.</p>}
+          {pareado && <p className="text-[12px] text-ok">{pareado} pareado.</p>}
         </section>
 
-        <section className="flex flex-col gap-3 rounded-[14px] border border-line bg-surface p-5">
-          <div className="flex items-center gap-2">
-            <Passo n={2} feito={e.conectado} />
-            <h3 className="text-[13.5px] font-semibold text-fg">Entrar com a conta do IPorte</h3>
-          </div>
-          <p className="text-[12.5px] leading-relaxed text-muted">
-            O mesmo e-mail e senha do app. A senha não fica guardada: o Forja mantém uma sessão própria, cifrada neste PC.
-          </p>
-          <form className="flex flex-col gap-1.5" onSubmit={(ev) => { ev.preventDefault(); entrar(); }}>
-            <Caixa rotulo="E-mail"><input className={campo} type="email" autoComplete="username" value={email} onChange={(ev) => setEmail(ev.target.value)} /></Caixa>
-            <Caixa rotulo="Senha"><input className={campo} type="password" autoComplete="current-password" value={senha} onChange={(ev) => setSenha(ev.target.value)} /></Caixa>
-            {erro && <p className="text-[12px] text-err">{erro}</p>}
-            <div className="mt-1 flex items-center gap-2">
-              <button type="submit" className={botaoEstadoPrimario} disabled={entrando || !email || !senha}>
-                {entrando ? "Entrando…" : e.conectado ? "Entrar de novo" : "Entrar"}
-              </button>
-              <span className="flex-1" />
-              {e.conectado && <Confirma className="text-[11.5px] text-faint hover:text-err" rotulo="Sair" pergunta="Sair da conta do IPorte neste PC?"
-                                        onSim={() => api.post<Estado>("/financas/desconectar").then(props.onPronto).catch((er) => onError(er.message))} />}
+        {app === "moneyfarm" ? (
+          <section className="flex flex-col gap-3 rounded-[14px] border border-line bg-surface p-5">
+            <div className="flex items-center gap-2">
+              <Passo n={2} feito={!!e.modelo} />
+              <h3 className="text-[13.5px] font-semibold text-fg">Escolher o modelo</h3>
             </div>
-          </form>
-        </section>
+            <p className="text-[12.5px] leading-relaxed text-muted">
+              É quem lê os avisos do banco que o MoneyFarm envia. Sem escolha, vale o modelo do assistente F.O.R.J.A.
+            </p>
+            <SeletorModelo modelo={e.modelo} onEstado={props.onEstado} onError={onError} />
+            <p className="text-[11px] leading-relaxed text-faint">
+              O QR dá acesso só à IA: nada de arquivos, conversas ou comandos deste PC. A escolha do modelo vale também para o IPorte.
+            </p>
+          </section>
+        ) : (
+          <section className="flex flex-col gap-3 rounded-[14px] border border-line bg-surface p-5">
+            <div className="flex items-center gap-2">
+              <Passo n={2} feito={e.conectado} />
+              <h3 className="text-[13.5px] font-semibold text-fg">Entrar com a conta do IPorte</h3>
+            </div>
+            <p className="text-[12.5px] leading-relaxed text-muted">
+              O mesmo e-mail e senha do app. A senha não fica guardada: o Forja mantém uma sessão própria, cifrada neste PC.
+            </p>
+            <form className="flex flex-col gap-1.5" onSubmit={(ev) => { ev.preventDefault(); entrar(); }}>
+              <Caixa rotulo="E-mail"><input className={campo} type="email" autoComplete="username" value={email} onChange={(ev) => setEmail(ev.target.value)} /></Caixa>
+              <Caixa rotulo="Senha"><input className={campo} type="password" autoComplete="current-password" value={senha} onChange={(ev) => setSenha(ev.target.value)} /></Caixa>
+              {erro && <p className="text-[12px] text-err">{erro}</p>}
+              <div className="mt-1 flex items-center gap-2">
+                <button type="submit" className={botaoEstadoPrimario} disabled={entrando || !email || !senha}>
+                  {entrando ? "Entrando…" : e.conectado ? "Entrar de novo" : "Entrar"}
+                </button>
+                <span className="flex-1" />
+                {e.conectado && <Confirma className="text-[11.5px] text-faint hover:text-err" rotulo="Sair" pergunta="Sair da conta do IPorte neste PC?"
+                                          onSim={() => api.post<Estado>("/financas/desconectar").then(props.onPronto).catch((er) => onError(er.message))} />}
+              </div>
+            </form>
+          </section>
+        )}
       </div>
     </div>
   );

@@ -466,3 +466,82 @@ def test_progresso_do_modelo_local(monkeypatch, tmp_path):
     assert p() == {"etapa": "escrevendo", "tokens": 312}
     estado["st"] = {"running": False, "loading": {"percent": 40, "name": "Qwen"}}
     assert p() == {"etapa": "carregando", "percent": 40, "modelo": "Qwen"}
+
+
+# ------------------------------------------------------------------ MoneyFarm: pareia só com a IA
+
+@pytest.fixture
+def enderecos(monkeypatch):
+    from app import mobile, tunel
+    monkeypatch.setattr(mobile, "tailnet_url", lambda: "https://pc.rede.ts.net")
+    monkeypatch.setattr(mobile, "lan_url", lambda: "http://192.168.0.9:47811")
+    monkeypatch.setattr(tunel, "url", lambda: "https://abc.exemplo.com")
+    return lambda m: monkeypatch.setattr(mobile, "modo", lambda: m)
+
+
+def test_qr_de_cada_app_e_endereco_por_modo(cliente, enderecos, monkeypatch):
+    monkeypatch.setattr(config, "API_TOKEN", "")
+    urls = {"cloudflare": ("https://abc.exemplo.com",) * 2, "tailscale": ("https://pc.rede.ts.net",) * 2,
+            "local": (None, "https://pc.rede.ts.net")}   # o IPorte ainda cai na tailnet, como sempre foi
+    for modo, (mf, ip) in urls.items():
+        enderecos(modo)
+        assert cliente.get("/api/iporte/pareamento?app=moneyfarm").json() == {
+            "tipo": "forja-moneyfarm", "url": mf, "lan": "http://192.168.0.9:47811", "token": financas.token("moneyfarm")}
+        assert cliente.get("/api/iporte/pareamento").json() == {
+            "tipo": "forja-iporte", "url": ip, "lan": "http://192.168.0.9:47811", "token": financas.token()}
+    assert cliente.get("/api/iporte/pareamento?app=outro").status_code == 422
+
+
+def test_tokens_separados_cifrados_e_revogados_a_parte(cliente, enderecos, monkeypatch):
+    from app import mobile
+    enderecos("local")
+    monkeypatch.setattr(config, "API_TOKEN", "")
+    ip, mf = financas.token(), financas.token("moneyfarm")
+    assert len({ip, mf, mobile.token()}) == 3
+    guardado = financas._ler("moneyfarm")["token"]
+    assert guardado != mf and financas.segredo.decifrar(guardado) == mf
+    novo = cliente.post("/api/iporte/rotate?app=moneyfarm").json()["token"]
+    assert novo != mf and financas.dono(novo) == "moneyfarm" and not financas.token_ok(mf)
+    assert financas.dono(ip) == "iporte"   # o IPorte pareado segue com o mesmo token
+    assert cliente.post("/api/iporte/rotate").json()["token"] != ip
+    assert financas.dono(novo) == "moneyfarm" and not financas.token_ok(ip)
+
+
+def test_token_do_moneyfarm_so_abre_a_ia_no_pc_e_no_porteiro(monkeypatch):
+    from app import mobile
+    monkeypatch.setattr(config, "API_TOKEN", "do-electron")
+
+    async def falso(corpo):
+        return {"choices": []}
+    monkeypatch.setattr(financas, "completar", falso)
+    h = {"X-Forja-Token": financas.token("moneyfarm")}
+
+    async def roda(alvo, extra):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=alvo), base_url="http://pc") as c:
+            async def st(metodo, rota, **kw):
+                return (await c.request(metodo, rota, headers={**h, **extra}, **kw)).status_code
+            assert await st("GET", "/api/iporte/v1/ping") == 200
+            assert await st("POST", "/api/iporte/v1/chat/completions", json={"messages": []}) == 200
+            for rota in ("/api/config", "/api/mobile", "/api/financas", "/api/iporte/pareamento", "/api/conversations",
+                         "/api/iporte/v1/../pareamento", "/api/iporte/v1"):
+                assert await st("GET", rota) == 403, rota
+            assert await st("POST", "/api/iporte/rotate?app=moneyfarm") == 403
+            # o hello mudaria o Supabase para onde vai a senha do IPorte
+            assert await st("POST", "/api/iporte/v1/hello", json={"supabase_url": "https://x.y", "anon_key": "k"}) == 403
+    asyncio.run(roda(app, {}))
+    asyncio.run(roda(mobile._porteiro(app), {}))
+    asyncio.run(roda(mobile._porteiro(app), {"cf-ray": "1"}))   # pelo túnel
+
+
+def test_ping_marca_so_o_moneyfarm_como_pareado(cliente, monkeypatch):
+    monkeypatch.setattr(config, "API_TOKEN", "do-electron")
+    financas.rotate("moneyfarm")
+    ping = lambda t: cliente.get("/api/iporte/v1/ping", headers={"X-Forja-Token": t}).status_code
+    antes = financas.estado()["dispositivo"]
+    assert ping(financas.token()) == 200 and ping("errado") == 403 and not financas.estado()["moneyfarm"]
+    assert ping(financas.token("moneyfarm")) == 200
+    assert financas.estado()["moneyfarm"] and financas.estado()["dispositivo"] == antes
+    financas.rotate()
+    assert financas.estado()["moneyfarm"]
+    financas.rotate("moneyfarm")
+    assert not financas.estado()["moneyfarm"]

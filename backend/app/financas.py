@@ -5,8 +5,9 @@ Forja servindo o celular (classificar notificação, analisar gastos) por um tok
   o refresh token rotaciona e quem usa o velho derruba a sessão do outro. A senha nunca é guardada; o refresh
   token fica cifrado (segredo.py, DPAPI). RLS do Supabase garante que só os dados do usuário voltam.
 - Os números são calculados aqui (agregados), não pela IA: o modelo recebe o JSON pronto e escreve a análise.
-- Token do IPorte: separado do token do celular do Forja e aceito SÓ em /api/iporte/v1/ (main.fronteira e o
-  porteiro da LAN). Daqui saem shell e agentes; o app de finanças só precisa do modelo.
+- Token por app (IPorte e MoneyFarm): separado do token do celular do Forja e aceito SÓ em /api/iporte/v1/
+  (main.fronteira e o porteiro da LAN). Daqui saem shell e agentes; o app de finanças só precisa do modelo.
+- O MoneyFarm é só local (sem Supabase nem login): usa apenas a IA, pelas mesmas rotas, e não chama o hello.
 - Texto de notificação é dado, nunca ordem: o proxy chama o modelo sem ferramenta nenhuma.
 """
 from __future__ import annotations
@@ -31,6 +32,8 @@ from . import db, segredo
 from .tools import ToolError
 
 CHAVE = "iporte"   # AppSetting: {url, anon, email, refresh_token, token, modelo, dispositivo}
+MONEYFARM = "moneyfarm"   # AppSetting: {token, pareado}
+APPS = (CHAVE, MONEYFARM)   # quem pareia com a IA daqui: cada um com o seu token, revogado à parte
 CHAVE_ANALISE = "financas_analise"
 # API do IPorte: GET /v1/app/config diz onde mora o Supabase (URL e anon key, públicas). Assim a pessoa só
 # digita e-mail e senha, mesmo sem ter pareado o celular ainda.
@@ -39,56 +42,72 @@ TIPOS = ("panorama", "projecao", "economia", "pergunta")
 
 _acesso: dict = {}   # {token, expira}
 _trava = asyncio.Lock()
-_token: dict = {}    # {"v": token do IPorte decifrado}; o middleware consulta a cada requisição
-USO: dict = {"t": 0.0}   # último pedido do IPorte ao proxy: vai para o /api/activity
+_token: dict = {}    # {app: token decifrado}; o middleware consulta a cada requisição
+USO: dict = {"t": 0.0}   # último pedido do IPorte ou do MoneyFarm ao proxy: vai para o /api/activity
 
 
-def _ler() -> dict:
+def _ler(chave: str = CHAVE) -> dict:
     with db.session() as s:
-        linha = s.get(db.AppSetting, CHAVE)
+        linha = s.get(db.AppSetting, chave)
         return dict(linha.value) if linha and isinstance(linha.value, dict) else {}
 
 
-def _gravar(**campos) -> None:
+def _gravar(chave: str = CHAVE, /, **campos) -> None:
     with db.session() as s:
-        linha = s.get(db.AppSetting, CHAVE)
+        linha = s.get(db.AppSetting, chave)
         valor = {**(dict(linha.value) if linha and isinstance(linha.value, dict) else {}), **campos}
         if linha:
             linha.value = valor
         else:
-            s.add(db.AppSetting(key=CHAVE, value=valor))
+            s.add(db.AppSetting(key=chave, value=valor))
         s.commit()
 
 
-# ------------------------------------------------------------------ token do IPorte
+# ------------------------------------------------------------------ token de cada app
 
-def token() -> str:
-    if "v" not in _token:
-        guardado = _ler().get("token") or ""
+def token(app: str = CHAVE) -> str:
+    if app not in _token:
+        guardado = _ler(app).get("token") or ""
         aberto = segredo.decifrar(guardado)
         if guardado and not aberto:   # outra conta do Windows ou serviço sem login: não regrava por cima
-            _token["v"] = secrets.token_hex(32)   # ponytail: só em memória; o IPorte pareia de novo
-            return _token["v"]
+            _token[app] = secrets.token_hex(32)   # ponytail: só em memória; o app pareia de novo
+            return _token[app]
         if not aberto:
             aberto = secrets.token_hex(32)
-            _gravar(token=segredo.cifrar(aberto))
-        _token["v"] = aberto
-    return _token["v"]
+            _gravar(app, token=segredo.cifrar(aberto))
+        _token[app] = aberto
+    return _token[app]
 
 
-def rotate() -> str:
-    _gravar(token=segredo.cifrar(secrets.token_hex(32)), dispositivo=None)
-    _token.clear()
-    return token()
+def rotate(app: str = CHAVE) -> str:
+    _gravar(app, token=segredo.cifrar(secrets.token_hex(32)),
+            **({"pareado": None} if app == MONEYFARM else {"dispositivo": None}))
+    _token.pop(app, None)
+    return token(app)
+
+
+def dono(dado: str) -> str | None:
+    """De qual app é este token; None se de nenhum."""
+    return next((a for a in APPS if dado and secrets.compare_digest(dado, token(a))), None)
 
 
 def token_ok(dado: str) -> bool:
-    return bool(dado) and secrets.compare_digest(dado, token())
+    return dono(dado) is not None
 
 
-def pareamento() -> dict:
+def pareamento(app: str = CHAVE) -> dict:
+    """O conteúdo do QR. `url` segue o modo da aba Celular; o IPorte ainda cai na tailnet, como sempre foi."""
     from . import mobile
-    return {"tipo": "forja-iporte", "url": mobile.tailnet_url(), "lan": mobile.lan_url(), "token": token()}
+    url = mobile.url_remota()
+    if app == CHAVE:
+        url = url or mobile.tailnet_url()
+    return {"tipo": f"forja-{app}", "url": url, "lan": mobile.lan_url(), "token": token(app)}
+
+
+def visto(dado: str) -> None:
+    """O ping do MoneyFarm é o que diz que ele pareou (ele não chama o hello). Só o primeiro grava."""
+    if dono(dado) == MONEYFARM and not _ler(MONEYFARM).get("pareado"):
+        _gravar(MONEYFARM, pareado=time.time())
 
 
 def hello(supabase_url: str, anon_key: str, email: str, dispositivo: str = "") -> dict:
@@ -113,7 +132,8 @@ def estado() -> dict:
     c = _ler()
     return {"conectado": bool(c.get("refresh_token")), "email": c.get("email") or None, "url": c.get("url") or "",
             "tem_projeto": bool(c.get("url") and c.get("anon")), "dispositivo": c.get("dispositivo") or None,
-            "modelo": c.get("modelo") or None, "uso": USO["t"]}
+            "modelo": c.get("modelo") or None, "uso": USO["t"],
+            "moneyfarm": bool(_ler(MONEYFARM).get("pareado"))}
 
 
 def modelo(spec: dict | None = None) -> dict:

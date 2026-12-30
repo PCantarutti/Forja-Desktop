@@ -13,6 +13,7 @@ import time
 from contextlib import asynccontextmanager
 
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
@@ -148,7 +149,7 @@ async def fronteira(request, call_next):
             and not (path == "/api/tts/falar" and token == tts.TOKEN_FALAR)   # narração da tela Conteúdo
             and path not in ("/api/youtube/retorno", "/api/google/retorno")   # volta do login do Google; o `state` autoriza
             and token not in (config.API_TOKEN, mobile.token())
-            # o IPorte (app de finanças) só alcança o proxy de IA dele: nada de shell, arquivos ou agentes
+            # IPorte e MoneyFarm (apps de finanças) só alcançam o proxy de IA: nada de shell, arquivos ou agentes
             and not (path.startswith("/api/iporte/v1/") and financas.token_ok(token or ""))):
         return JSONResponse({"detail": "Token da API ausente ou inválido"}, status_code=403)
     return await call_next(request)
@@ -512,7 +513,7 @@ async def get_activity():
             "acesso": mobile.carimbo_acesso(),
             # perfis dos modelos locais (salvo/aplicado/excluído em um aparelho): o outro relê a lista
             "perfis": localai.carimbo_perfis(),
-            # tela Finanças: o IPorte usou a IA do PC (classificou ou analisou) -> recarrega os dados
+            # tela Finanças: o IPorte ou o MoneyFarm usou a IA do PC (classificou ou analisou) -> recarrega os dados
             "iporte": financas.USO["t"],
             # conversa -> carimbo do último desfazer de arquivos: o outro aparelho relê checkpoints e resumo
             "desfeito": {str(k): v for k, v in checkpoints.DESFEITO.items()}}
@@ -3896,7 +3897,7 @@ def approve(run_id: str, body: ApproveBody):
     return {"ok": True}
 
 
-# ------------------------------------------------------------------ finanças (IPorte)
+# ------------------------------------------------------------------ finanças (IPorte e MoneyFarm)
 
 class FinancasConectarBody(BaseModel):
     email: str
@@ -3990,19 +3991,22 @@ async def financas_analise(body: dict):
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
+# `app` no pareamento e no rotate: o app de finanças escolhido na tela Conexão. As rotas v1 são as mesmas para os
+# dois (o nome ficou do IPorte; os apps instalados já as chamam assim).
 @app.get("/api/iporte/pareamento")
-def iporte_pareamento():
-    return financas.pareamento()
+def iporte_pareamento(app: Literal["iporte", "moneyfarm"] = "iporte"):
+    return financas.pareamento(app)
 
 
 @app.post("/api/iporte/rotate")
-def iporte_rotate():
-    financas.rotate()
-    return financas.pareamento()
+def iporte_rotate(app: Literal["iporte", "moneyfarm"] = "iporte"):
+    financas.rotate(app)
+    return financas.pareamento(app)
 
 
 @app.get("/api/iporte/v1/ping")
-def iporte_ping():
+def iporte_ping(request: Request):
+    financas.visto(request.headers.get("x-forja-token") or "")
     try:
         m = financas.modelo()
     except ToolError:
@@ -4011,7 +4015,10 @@ def iporte_ping():
 
 
 @app.post("/api/iporte/v1/hello")
-def iporte_hello(body: dict):
+def iporte_hello(body: dict, request: Request):
+    # o hello troca o Supabase para onde vai a senha do IPorte: não é assunto do token do MoneyFarm
+    if financas.dono(request.headers.get("x-forja-token") or "") == financas.MONEYFARM:
+        raise HTTPException(403, "O MoneyFarm não tem conta para conectar")
     try:
         return financas.hello(body.get("supabase_url", ""), body.get("anon_key", ""), body.get("email", ""),
                               body.get("dispositivo", ""))
