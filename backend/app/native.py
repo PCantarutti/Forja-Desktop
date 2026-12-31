@@ -242,7 +242,12 @@ def caminho_ascii(p: Path, manter_nome: bool = False) -> str:
     if curto.isascii() and not manter_nome:
         return curto
     import hashlib
-    alvo = pasta_ascii() / (hashlib.sha1(str(p).encode("utf-8")).hexdigest()[:16] + p.suffix.lower())
+    codigo = hashlib.sha1(str(p).encode("utf-8")).hexdigest()[:16]
+    if manter_nome and p.name.isascii():  # o código vira a pasta, e o arquivo segue com o nome dele
+        alvo = pasta_ascii() / codigo / p.name
+        alvo.parent.mkdir(exist_ok=True)
+    else:
+        alvo = pasta_ascii() / (codigo + p.suffix.lower())
     if not (alvo.is_file() and alvo.stat().st_size == p.stat().st_size):
         alvo.unlink(missing_ok=True)
         try:
