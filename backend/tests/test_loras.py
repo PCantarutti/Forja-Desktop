@@ -93,8 +93,8 @@ def test_listagem_do_hf_para_lora_nao_joga_as_loras_fora(monkeypatch):
         status_code = 200
 
         def json(self):
-            return [{"type": "file", "path": "wan2.1_t2v_14b_lora_rank64_lightx2v_4step.safetensors", "size": 631_000_000},
-                    {"type": "file", "path": "README.md", "size": 100}]
+            return {"siblings": [{"rfilename": "wan2.1_t2v_14b_lora_rank64_lightx2v_4step.safetensors", "size": 631_000_000},
+                    {"rfilename": "README.md", "size": 100}]}
     monkeypatch.setattr(localai.httpx, "get", lambda *a, **k: R())
     assert [f["path"] for f in localai.files("x/y", "lora")] == ["wan2.1_t2v_14b_lora_rank64_lightx2v_4step.safetensors"]
     assert localai.files("x/y", "video") == []  # na de modelos ela sai, como antes

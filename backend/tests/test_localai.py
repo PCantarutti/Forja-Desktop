@@ -430,14 +430,14 @@ def test_progresso_do_sd_so_conta_a_amostragem():
 
 def test_files_do_hf_mostra_so_o_primeiro_shard(monkeypatch):
     # tamanho = todas as partes (Qwen4: a 1ª tinha 23 GiB e o download inteiro, 33,7)
-    arquivos = [{"type": "file", "path": "Q4/m-00001-of-00002.gguf", "size": 10},
-                {"type": "file", "path": "Q4/m-00002-of-00002.gguf", "lfs": {"size": 15}},
-                {"type": "file", "path": "Q5/m-00001-of-00002.gguf", "size": 30},
-                {"type": "file", "path": "Q5/m-00002-of-00002.gguf", "size": 30},
-                {"type": "file", "path": "README.md", "size": 1},
-                {"type": "file", "path": "Q8/m-Q8_0.gguf", "size": 20}]
+    arquivos = [{"rfilename": "Q4/m-00001-of-00002.gguf", "size": 10},
+                {"rfilename": "Q4/m-00002-of-00002.gguf", "lfs": {"size": 15}},
+                {"rfilename": "Q5/m-00001-of-00002.gguf", "size": 30},
+                {"rfilename": "Q5/m-00002-of-00002.gguf", "size": 30},
+                {"rfilename": "README.md", "size": 1},
+                {"rfilename": "Q8/m-Q8_0.gguf", "size": 20}]
     monkeypatch.setattr(localai.httpx, "get", lambda *a, **k: type(
-        "R", (), {"status_code": 200, "json": lambda _self: arquivos})())
+        "R", (), {"status_code": 200, "json": lambda _self: {"siblings": arquivos}})())
 
     fs = localai.files("repo/x")
 
@@ -873,14 +873,27 @@ def test_busca_de_imagem_ignora_peca_solta(monkeypatch):
     assert achados == ["org/sdxl-base", "org/flux-gguf"]
 
 
+def test_arvore_nao_usa_a_rota_tree_e_explica_o_429(monkeypatch):
+    """Sem token, o HF responde 429 em /tree/main: a listagem sai da ficha do repo (blobs=true)."""
+    pedidos = []
+    monkeypatch.setattr(localai.httpx, "get", lambda url, **k: pedidos.append((url, k["params"])) or _resposta(
+        {"siblings": [{"rfilename": "a.gguf", "size": 5}, {"rfilename": "b.gguf", "lfs": {"size": 7}}, {"rfilename": "c"}]}))
+    assert localai.arvore("org/x") == [("a.gguf", 5), ("b.gguf", 7), ("c", 0)]
+    assert pedidos == [("https://huggingface.co/api/models/org/x", {"blobs": "true"})]
+
+    monkeypatch.setattr(localai.httpx, "get", lambda *a, **k: type("R", (), {"status_code": 429})())
+    with pytest.raises(localai.ToolError, match="429"):
+        localai.arvore("org/x")
+
+
 def test_arquivos_de_imagem_so_o_que_o_sd_abre(monkeypatch):
-    arquivos = [{"type": "file", "path": "flux1-dev-Q4_0.gguf", "size": 6 << 30},
-                {"type": "file", "path": "unet/diffusion_pytorch_model.safetensors", "size": 6 << 30},
-                {"type": "file", "path": "loras/detalhe.safetensors", "size": 200 << 20},
-                {"type": "file", "path": "ae.safetensors", "size": 300 << 20},
-                {"type": "file", "path": "embeddings/x.safetensors", "size": 1 << 20},
-                {"type": "file", "path": "flux1-dev-Q2_K.gguf", "size": 3 << 30}]
-    monkeypatch.setattr(localai.httpx, "get", lambda *a, **k: _resposta(arquivos))
+    arquivos = [{"rfilename": "flux1-dev-Q4_0.gguf", "size": 6 << 30},
+                {"rfilename": "unet/diffusion_pytorch_model.safetensors", "size": 6 << 30},
+                {"rfilename": "loras/detalhe.safetensors", "size": 200 << 20},
+                {"rfilename": "ae.safetensors", "size": 300 << 20},
+                {"rfilename": "embeddings/x.safetensors", "size": 1 << 20},
+                {"rfilename": "flux1-dev-Q2_K.gguf", "size": 3 << 30}]
+    monkeypatch.setattr(localai.httpx, "get", lambda *a, **k: _resposta({"siblings": arquivos}))
 
     achados = [f["path"] for f in localai.files("org/flux", "image")]
 

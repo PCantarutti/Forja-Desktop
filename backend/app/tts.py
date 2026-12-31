@@ -353,19 +353,6 @@ FORA_FISH = (".gitattributes", ".md", ".png", ".jpg", ".jpeg", ".gif", ".webp")
 BUSCA_PADRAO = ["fishaudio", "fish-speech", "s2-pro", "f5-tts", "f5 tts"]
 
 
-def _arvore(repo: str) -> list[tuple[str, int]]:
-    from .localai import HF, hf_headers
-    import httpx
-    r = httpx.get(f"{HF}/api/models/{repo}/tree/main", timeout=20, follow_redirects=True, headers=hf_headers(),
-                  params={"recursive": "true"})
-    if r.status_code in (401, 403):
-        raise ToolError("Repositório restrito (gated): aceite os termos no site do Hugging Face e ponha o seu token em "
-                        "Configurações › Pastas.")
-    if r.status_code >= 400:
-        raise ToolError(f"Hugging Face respondeu {r.status_code} para {repo}.")
-    return [(f["path"], f.get("size") or (f.get("lfs") or {}).get("size") or 0) for f in r.json() if f.get("type") == "file"]
-
-
 def formato(nomes: list[str]) -> str:
     """Pelo conteúdo do repositório: "fish" (codec + pesos do fish-speech), "f5" (checkpoint model_N/model_last) ou ""."""
     baixo = [n.lower() for n in nomes]
@@ -385,7 +372,7 @@ def _arquitetura(caminho: str) -> str:
 def arquivos_hf(repo: str) -> list[dict]:
     """As opções de download de um repo de voz: o Fish é o repositório inteiro (codec, pesos, tokenizer, config);
     o F5 é um checkpoint (o vocab.txt do repo vai junto)."""
-    arv = _arvore(repo)
+    arv = localai.arvore(repo)
     fmt = formato([p for p, _ in arv])
     if fmt == "fish":
         uteis = [(p, s) for p, s in arv if not p.lower().endswith(FORA_FISH)]
@@ -451,7 +438,7 @@ def _baixar_arquivos(repo: str, arquivos: list[tuple[str, int]], dest: Path, job
 
 
 def _arquivos_do_download(repo: str, path: str) -> tuple[str, list[tuple[str, int]]]:
-    arv = _arvore(repo)
+    arv = localai.arvore(repo)
     fmt = formato([p for p, _ in arv])
     if not fmt:
         raise ToolError(f"{repo} não é um modelo que a tela Voz roda (nem Fish Audio, nem checkpoint F5).")
@@ -535,7 +522,7 @@ def _local(m: dict, mid: int, job: dict) -> dict:
                 (dest / ".completo").write_text(time.strftime("%Y-%m-%d %H:%M"), "utf-8")
                 m = {**m, "modelo": str(dest)}
             else:
-                tamanho = next((s for p, s in _arvore(repo) if p == caminho), 0)
+                tamanho = next((s for p, s in localai.arvore(repo) if p == caminho), 0)
                 _baixar_arquivos(repo, [(caminho, tamanho)], dest, job)
                 m = {**m, campo: str(dest / caminho)}
     finally:

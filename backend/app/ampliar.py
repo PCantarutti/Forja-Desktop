@@ -325,13 +325,7 @@ def arquivos_hf(repo: str, maximo: int = 0) -> list[dict]:
     """Os arquivos do repo que o Forja roda, com o tipo e a subpasta onde o catálogo guarda (o VAE do SeedVR2
     vai junto do modelo). O resto (DAT, HAT, SwinIR, compactos, LoRA) nem aparece."""
     from concurrent.futures import ThreadPoolExecutor
-    from .localai import HF, hf_headers
-    r = httpx.get(f"{HF}/api/models/{repo}/tree/main", timeout=20, follow_redirects=True, headers=hf_headers(),
-                  params={"recursive": "true"})
-    if r.status_code >= 400:
-        raise ToolError(f"Hugging Face respondeu {r.status_code} para {repo}.")
-    candidatos = [(f["path"], f.get("size") or (f.get("lfs") or {}).get("size") or 0) for f in r.json()
-                  if f.get("type") == "file" and f["path"].lower().endswith((".pth", ".safetensors"))]
+    candidatos = [c for c in localai.arvore(repo) if c[0].lower().endswith((".pth", ".safetensors"))]
     if maximo:
         candidatos = sorted(candidatos, key=lambda c: c[1])[:maximo]
     with ThreadPoolExecutor(8) as ex:

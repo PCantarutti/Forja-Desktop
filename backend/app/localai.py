@@ -2380,6 +2380,23 @@ def _serve_para_sd(caminho: str, tamanho: int) -> bool:
     return tamanho == 0 or tamanho >= MIN_IMAGEM
 
 
+def arvore(repo: str) -> list[tuple[str, int]]:
+    """(caminho, tamanho) de cada arquivo do repo. Pela ficha com `blobs`, e não por /tree/main: sem token, o
+    Hugging Face passou a responder 429 nessa rota (30/12/2026)."""
+    r = httpx.get(f"{HF}/api/models/{repo}", timeout=20, follow_redirects=True, headers=hf_headers(),
+                  params={"blobs": "true"})
+    if r.status_code in (401, 403):
+        raise ToolError("Repositório restrito (gated). Aceite os termos no site do Hugging Face e coloque seu "
+                        "token em Configurações › Pastas.")
+    if r.status_code == 429:
+        raise ToolError("O Hugging Face limitou os pedidos desta rede (429). Espere alguns minutos ou coloque seu "
+                        "token em Configurações › Pastas.")
+    if r.status_code >= 400:
+        raise ToolError(f"Hugging Face respondeu {r.status_code} para {repo}.")
+    return [(f["rfilename"], f.get("size") or (f.get("lfs") or {}).get("size") or 0)
+            for f in r.json().get("siblings") or []]
+
+
 def files(repo: str, kind: str = "text") -> list[dict]:
     if kind == "ampliar":
         from .ampliar import arquivos_hf
@@ -2388,35 +2405,29 @@ def files(repo: str, kind: str = "text") -> list[dict]:
         from .tts import arquivos_hf as arquivos_voz
         return arquivos_voz(repo)
     exts = WEIGHTS if kind in ("image", "video", "lora") else (".gguf",)
-    r = httpx.get(f"{HF}/api/models/{repo}/tree/main", timeout=20, follow_redirects=True,
-                  headers=hf_headers(), params={"recursive": "true"})
-    if r.status_code == 401:
-        raise ToolError("Repositório restrito (gated). Baixe manualmente e aponte a pasta.")
-    if r.status_code >= 400:
-        raise ToolError(f"Hugging Face respondeu {r.status_code} para {repo}.")
     out = []
-    arquivos = r.json()
+    arquivos = arvore(repo)
     conjunto: dict[tuple, int] = {}  # o tamanho que aparece é o do download inteiro, todas as partes somadas
-    for f in arquivos:
-        m = SHARD.match(Path(f.get("path", "")).name)
-        if f.get("type") == "file" and m:
-            chave = (str(Path(f["path"]).parent), m.group("base"), m.group("total"))
-            conjunto[chave] = conjunto.get(chave, 0) + (f.get("size") or (f.get("lfs") or {}).get("size") or 0)
-    for f in arquivos:
-        if f.get("type") != "file" or not f["path"].lower().endswith(exts):
+    for caminho, tamanho in arquivos:
+        m = SHARD.match(Path(caminho).name)
+        if m:
+            chave = (str(Path(caminho).parent), m.group("base"), m.group("total"))
+            conjunto[chave] = conjunto.get(chave, 0) + tamanho
+    for caminho, tamanho in arquivos:
+        if not caminho.lower().endswith(exts):
             continue
-        m = SHARD.match(Path(f["path"]).name)
+        m = SHARD.match(Path(caminho).name)
         if m and m.group("idx") != "00001":
             continue  # shard do meio: baixar o primeiro já traz o conjunto inteiro
-        quant = QUANT.search(Path(f["path"]).stem)
-        tamanho = (conjunto[(str(Path(f["path"]).parent), m.group("base"), m.group("total"))] if m
-                   else f.get("size") or (f.get("lfs") or {}).get("size") or 0)
+        quant = QUANT.search(Path(caminho).stem)
+        if m:
+            tamanho = conjunto[(str(Path(caminho).parent), m.group("base"), m.group("total"))]
         # "lora" é a listagem dos aceleradores: o filtro de modelo de difusão jogaria justamente eles fora
-        if kind in ("image", "video") and not _serve_para_sd(f["path"], tamanho):
+        if kind in ("image", "video") and not _serve_para_sd(caminho, tamanho):
             continue
-        out.append({"path": f["path"], "size": tamanho,
+        out.append({"path": caminho, "size": tamanho,
                     "quant": quant.group(0).upper() if quant else "", "shards": int(m.group("total")) if m else 1,
-                    **({"papel": papel_video(f["path"])} if kind == "video" else {})})
+                    **({"papel": papel_video(caminho)} if kind == "video" else {})})
     # Do menor para o maior: é assim que se escolhe quantização, e o LM Studio faz igual.
     return sorted(out, key=lambda f: (f["size"], f["path"]))
 
